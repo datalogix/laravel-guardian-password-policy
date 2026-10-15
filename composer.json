@@ -1,0 +1,76 @@
+{
+    "name": "datalogix/laravel-guardian-password-policy",
+    "description": "Password policy for Laravel Guardian: forced password changes, password history and breached password checks.",
+    "keywords": [
+        "laravel",
+        "authentication",
+        "guardian",
+        "password",
+        "password-policy",
+        "haveibeenpwned"
+    ],
+    "homepage": "https://github.com/datalogix/laravel-guardian-password-policy",
+    "license": "MIT",
+    "type": "library",
+    "authors": [
+        {
+            "name": "Ricardo Gobbo de Souza",
+            "email": "ricardogobbosouza@yahoo.com.br"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "datalogix/laravel-guardian": "@dev",
+        "datalogix/laravel-guardian-plugin-kit": "@dev",
+        "laravel/framework": "^12.0|^13.0"
+    },
+    "require-dev": {
+        "inertiajs/inertia-laravel": "^2.0|^3.0",
+        "laravel/pint": "^1.30",
+        "livewire/livewire": "^4.4",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.5|^12.0|^13.0"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../laravel-guardian",
+            "options": {
+                "symlink": true
+            }
+        },
+        {
+            "type": "path",
+            "url": "../laravel-guardian-plugin-kit",
+            "options": {
+                "symlink": true
+            }
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "Datalogix\\GuardianPasswordPolicy\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Datalogix\\GuardianPasswordPolicy\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "lint": "vendor/bin/pint",
+        "test": "vendor/bin/phpunit"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Datalogix\\GuardianPasswordPolicy\\PasswordPolicyServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
