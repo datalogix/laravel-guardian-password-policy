@@ -6,7 +6,7 @@
 composer require datalogix/laravel-guardian-password-policy
 ```
 
-Installation, options and pages: **[docs](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins/password-policy.md)**
+Installation, options and pages: **[docs](docs/password-policy.md)**
 
 ## Testing
 
