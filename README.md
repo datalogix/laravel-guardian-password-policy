@@ -1,12 +1,12 @@
 # Laravel Guardian Password Policy
 
-> Password policy for [Laravel Guardian](https://github.com/datalogix/laravel-guardian): forced password changes, password history and breached password checks.
+> Password policy for [Laravel Guardian](https://github.com/datalogix/laravel-guardian): forced password changes, expiring passwords, password history and breached password checks.
 
 ```bash
 composer require datalogix/laravel-guardian-password-policy
 ```
 
-Installation, options and pages: **[docs](docs/password-policy.md)**
+Documentation: **[docs](docs/password-policy.md)**
 
 ## Testing
 
