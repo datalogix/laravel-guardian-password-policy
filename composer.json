@@ -20,7 +20,7 @@
     ],
     "require": {
         "php": "^8.2",
-        "datalogix/laravel-guardian": "@dev",
+        "datalogix/laravel-guardian": "^0.1",
         "laravel/framework": "^12.71|^13.40"
     },
     "require-dev": {
@@ -79,6 +79,9 @@
         ]
     },
     "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
+        },
         "laravel": {
             "providers": [
                 "Datalogix\\GuardianPasswordPolicy\\PasswordPolicyServiceProvider"
