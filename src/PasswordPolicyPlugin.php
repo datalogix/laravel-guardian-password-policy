@@ -76,8 +76,8 @@ class PasswordPolicyPlugin extends AbstractPlugin
                 before: 'email-verification',
             )
             ->newPasswordRules('password-policy', fn (): array => $this->shouldRequireChangeWhenCompromised() ? [new NotCompromised] : [])
-            ->savingPassword('password-policy', fn (Model $user, string $password, string $reason): ?array => $this->checkHistory($user, $password, $reason))
-            ->passwordVerified('password-policy', fn (Model $user, string $password) => $this->checkOnLogin($user, $password))
+            ->savingPassword('password-policy', fn (Model $user, string $password, string $reason): ?array => $this->checkHistory($user, $password, $reason)) // @phpstan-ignore argument.type (the users of a fortress are authenticatable)
+            ->passwordVerified('password-policy', fn (Model $user, string $password) => $this->checkOnLogin($user, $password)) // @phpstan-ignore argument.type (the users of a fortress are authenticatable)
             ->migration($migrations.'2026_01_01_000900_add_password_change_column_to_users_table.php', fn (): bool => $this->usesPasswordChangeColumn())
             ->migration($migrations.'2026_01_01_000901_create_password_histories_table.php', fn (): bool => $this->usesPasswordHistory())
             ->migration($migrations.'2026_01_01_000902_add_password_changed_at_column_to_users_table.php', fn (): bool => $this->usesPasswordExpiry());
@@ -175,12 +175,11 @@ class PasswordPolicyPlugin extends AbstractPlugin
      * not refused for keeping the current password otherwise. The previous one is kept once, on saving the
      * user, after every fortress checked it. Choosing it counts as the change asked for.
      *
+     * @param  Model&Authenticatable  $user
      * @return array<string, mixed>|null
      */
     protected function checkHistory(Model $user, string $password, string $reason): ?array
     {
-        assert($user instanceof Authenticatable);
-
         $limit = $this->getPasswordHistoryLimit();
 
         if ($reason === 'invitation') {
@@ -199,11 +198,11 @@ class PasswordPolicyPlugin extends AbstractPlugin
     /**
      * Once the password typed on logging in was right. A change required by then doesn't ask this session for
      * the current password: it was just typed.
+     *
+     * @param  Model&Authenticatable  $user
      */
     protected function checkOnLogin(Model $user, string $password): void
     {
-        assert($user instanceof Authenticatable);
-
         $this->requireChangeIfCompromised($user, $password);
         $this->requireChangeIfExpired($user);
 
