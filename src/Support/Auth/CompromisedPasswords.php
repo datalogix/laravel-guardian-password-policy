@@ -2,6 +2,8 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Support\Auth;
 
+use Datalogix\Guardian\Support\Security\KeyedHash;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Validation\UncompromisedVerifier;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -20,9 +22,12 @@ class CompromisedPasswords
 
     public const TIMEOUT_SECONDS = 5;
 
+    /**
+     * @param  Model&Authenticatable  $user
+     */
     public function isCompromised(Model $user, string $password): bool
     {
-        $key = 'guardian:compromised:'.hash_hmac('sha256', $user->getAuthIdentifier().'|'.$user->getAuthPassword(), (string) config('app.key'));
+        $key = 'guardian:compromised:'.KeyedHash::make($user->getAuthIdentifier().'|'.$user->getAuthPassword());
         $cache = Cache::store(config('guardian.cache_store'));
 
         if ($cache->has($key)) {
@@ -35,7 +40,7 @@ class CompromisedPasswords
             return true;
         }
 
-        // Only an answer is kept: one that could not be asked is asked again on the next sign-in.
+        // Only an answer is kept: one that could not be asked is asked again on the next login.
         if ($found === false) {
             $cache->put($key, true, static::CACHE_SECONDS);
         }
@@ -50,14 +55,20 @@ class CompromisedPasswords
 
     /**
      * Null when Have I Been Pwned could not be asked. Laravel's own verifier takes that as safe, and waits up
-     * to 30 seconds for an answer: too long to sign in. One bound by the application is asked instead.
+     * to 30 seconds for an answer: too long to log in. One bound by the application is asked instead.
      */
     protected function lookup(string $password): ?bool
     {
         $verifier = app(UncompromisedVerifier::class);
 
         if ($verifier::class !== NotPwnedVerifier::class) {
-            return ! $verifier->verify(['value' => $password, 'threshold' => 0]);
+            try {
+                return ! $verifier->verify(['value' => $password, 'threshold' => 0]);
+            } catch (Throwable $exception) {
+                report($exception);
+
+                return null;
+            }
         }
 
         $hash = strtoupper(sha1($password));
@@ -79,7 +90,7 @@ class CompromisedPasswords
         }
 
         // The padding adds suffixes counted 0.
-        return Str::of($response->body())->trim()->explode("\n")->contains(function (string $line) use ($hash, $prefix) {
+        return Str::of($response->body())->trim()->explode("\n")->contains(function (string $line) use ($hash, $prefix): bool {
             [$suffix, $count] = array_pad(explode(':', trim($line)), 2, '0');
 
             return $prefix.$suffix === $hash && (int) $count > 0;

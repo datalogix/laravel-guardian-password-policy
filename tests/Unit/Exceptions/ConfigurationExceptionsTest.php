@@ -4,18 +4,14 @@ namespace Datalogix\GuardianPasswordPolicy\Tests\Unit\Exceptions;
 
 use Datalogix\Guardian\Exceptions\GuardianException;
 use Datalogix\GuardianPasswordPolicy\Exceptions\PasswordChangeConfigurationException;
-use PHPUnit\Framework\TestCase;
 
-class ConfigurationExceptionsTest extends TestCase
-{
-    public function test_password_change_configuration_exceptions(): void
-    {
-        $nothing = PasswordChangeConfigurationException::nothingRequiresIt('default');
-        $disabled = PasswordChangeConfigurationException::columnDisabled('default');
+test('the password change configuration exceptions', function () {
+    $nothing = PasswordChangeConfigurationException::nothingRequiresIt('default');
+    $disabled = PasswordChangeConfigurationException::columnDisabled('default');
 
-        $this->assertInstanceOf(GuardianException::class, $nothing);
-        $this->assertStringContainsString('[default]', $nothing->getMessage());
-        $this->assertStringContainsString('requireWhen', $nothing->getMessage());
-        $this->assertStringContainsString('column: false', $disabled->getMessage());
-    }
-}
+    expect($nothing)->toBeInstanceOf(GuardianException::class)
+        ->and($nothing->getMessage())->toContain('[default]', 'requireWhen', 'PasswordPolicyPlugin::make(', 'passwordExpireDays')
+        ->and($disabled->getMessage())->toContain('column: false')
+        ->and(PasswordChangeConfigurationException::historyTableMissing('guardian_password_histories')->getMessage())->toContain('PasswordPolicyPlugin::make(history:')
+        ->and(PasswordChangeConfigurationException::compromisedWithoutColumn('default')->getMessage())->toContain('requireWhenCompromised');
+});

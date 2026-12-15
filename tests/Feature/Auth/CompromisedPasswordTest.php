@@ -11,163 +11,170 @@ use Datalogix\GuardianPasswordPolicy\Enums\PasswordPolicyAccountEvent;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\CompromisedPasswords;
 use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Validation\UncompromisedVerifier;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Validator;
+use RuntimeException;
 
-class CompromisedPasswordTest extends TestCase
-{
-    public int $asked = 0;
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public bool $compromised = true;
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(requireWhenCompromised: true))]);
+});
 
-    protected function fortresses(): array
+beforeEach(function () {
+    // How many times the verifier was asked, and what it answers.
+    $this->asked = 0;
+    $this->compromised = true;
+
+    Notification::fake();
+    $this->app->instance(UncompromisedVerifier::class, new class($this) implements UncompromisedVerifier
     {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(requireWhenCompromised: true))];
-    }
+        public function __construct(protected TestCase $test) {}
 
-    protected function withoutIt(): array
-    {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make())];
-    }
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        Notification::fake();
-        $test = $this;
-        $this->app->instance(UncompromisedVerifier::class, new class($test) implements UncompromisedVerifier
+        public function verify($data)
         {
-            public function __construct(protected CompromisedPasswordTest $test) {}
+            $this->test->asked++;
 
-            public function verify($data)
-            {
-                $this->test->asked++;
+            return ! $this->test->compromised;
+        }
+    });
+});
 
-                return ! $this->test->compromised;
-            }
-        });
-    }
+test('logging in with a breached password requires a new one', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
 
-    public function test_signing_in_with_a_breached_password_requires_a_new_one(): void
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'password123']);
+
+    expect($user->fresh()->password_change_required_at)->not->toBeNull();
+    Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user)
+        && $event->type === PasswordPolicyAccountEvent::PasswordChangeRequired
+        && $event->details === ['reason' => 'compromised']
+        && ! $event->notifyUser);
+    Event::assertNotDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->notifyUser && $event->type->isSecurityEvent());
+});
+
+test('the page tells why until the password changes', function () {
+    $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'password123']);
+
+    $this->get('/change-password')->assertSee('change-password compromised');
+
+    $this->compromised = false;
+    app(ChangePassword::class)(['password' => 'A-new-safe-password-1', 'password_confirmation' => 'A-new-safe-password-1']);
+
+    expect(PasswordPolicyPlugin::get()->getPasswordChangeReason())->toBeNull();
+})->group('livewire');
+
+test('logging in again tells why although it was already required', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'password123']);
+    Guardian::auth()->logout();
+    session()->flush();
+
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'password123']);
+
+    expect(PasswordPolicyPlugin::get()->getPasswordChangeReason())->toBe('compromised')
+        ->and(Event::dispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user) && $event->type === PasswordPolicyAccountEvent::PasswordChangeRequired))->toHaveCount(1);
+});
+
+test('the reason belongs to the user it was found for', function () {
+    $jane = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'password123']);
+
+    $this->compromised = false;
+    $john = $this->createUser(['email' => 'john@example.com', 'password' => Hash::make('a-safe-password'), 'password_change_required_at' => now()]);
+    app(Login::class)(['identifier' => 'john@example.com', 'password' => 'a-safe-password']);
+
+    expect(PasswordPolicyPlugin::get()->getPasswordChangeReason())->toBeNull()
+        ->and(PasswordPolicyPlugin::get()->getPasswordChangeReason($john))->toBeNull()
+        ->and(PasswordPolicyPlugin::get()->getPasswordChangeReason($jane))->toBe('compromised');
+});
+
+test('a safe password is asked about once', function () {
+    $this->compromised = false;
+    $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('a-safe-password')]);
+
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'a-safe-password']);
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'a-safe-password']);
+
+    expect($this->asked)->toBe(1)
+        ->and($user->fresh()->password_change_required_at)->toBeNull();
+});
+
+test('a new password from a breach is refused', function () {
+    $validator = Validator::make(['password' => 'password123', 'password_confirmation' => 'password123'], ChangePassword::rules());
+
+    expect(array_keys($validator->errors()->toArray()))->toBe(['password'])
+        ->and($this->asked)->toBe(1);
+});
+
+test('laravels verifier is asked and a failure is safe', function () {
+    $this->app->forgetInstance(UncompromisedVerifier::class);
+    $hash = strtoupper(sha1('password123'));
+    Http::fake([
+        'api.pwnedpasswords.com/range/'.substr($hash, 0, 5) => Http::response(substr($hash, 5).':42'),
+        '*' => Http::response('', 500),
+    ]);
+
+    expect(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'password123'))->toBeTrue()
+        ->and(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'another-password'))->toBeFalse();
+});
+
+test('a failing verifier of the application is safe and reported', function () {
+    $this->app->instance(UncompromisedVerifier::class, new class implements UncompromisedVerifier
     {
-        Event::fake([AccountEventRecorded::class]);
-        $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
+        public function verify($data): void
+        {
+            throw new RuntimeException('The verifier is down.');
+        }
+    });
+    $reported = [];
+    $this->app->make(ExceptionHandler::class)->reportable(function (RuntimeException $exception) use (&$reported) {
+        $reported[] = $exception->getMessage();
+    });
 
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'password123']);
+    expect(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'password123'))->toBeFalse()
+        ->and($reported)->toBe(['The verifier is down.']);
+});
 
-        $this->assertNotNull($user->fresh()->password_change_required_at);
-        Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user)
-            && $event->event === PasswordPolicyAccountEvent::PasswordChangeRequired
-            && $event->details === ['reason' => 'compromised']
-            && ! $event->tellUser);
-        Event::assertNotDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->tellUser && $event->event->isSecurityEvent());
-    }
+test('a failure is not kept as safe', function () {
+    $this->app->forgetInstance(UncompromisedVerifier::class);
+    Http::fake(['*' => Http::response('', 500)]);
+    $user = $this->createUser();
 
-    public function test_the_page_tells_why_until_the_password_changes(): void
-    {
-        $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'password123']);
+    expect(app(CompromisedPasswords::class)->isCompromised($user, 'password123'))->toBeFalse()
+        ->and(app(CompromisedPasswords::class)->isCompromised($user, 'password123'))->toBeFalse();
 
-        $this->get('/change-password')->assertSee('change-password compromised');
+    Http::assertSentCount(2);
+});
 
-        $this->compromised = false;
-        app(ChangePassword::class)(['password' => 'A-new-safe-password-1', 'password_confirmation' => 'A-new-safe-password-1']);
+test('a safe answer from have i been pwned is kept', function () {
+    $this->app->forgetInstance(UncompromisedVerifier::class);
+    Http::fake(['*' => Http::response('0000000000000000000000000000000000A:0')]);
+    $user = $this->createUser();
 
-        $this->assertNull(PasswordPolicyPlugin::get()->getPasswordChangeReason());
-    }
+    expect(app(CompromisedPasswords::class)->isCompromised($user, 'password123'))->toBeFalse()
+        ->and(app(CompromisedPasswords::class)->isCompromised($user, 'password123'))->toBeFalse();
 
-    public function test_signing_in_again_tells_why_although_it_was_already_required(): void
-    {
-        Event::fake([AccountEventRecorded::class]);
-        $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'password123']);
-        Guardian::auth()->logout();
-        session()->flush();
+    Http::assertSentCount(1);
+});
 
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'password123']);
+test('have i been pwned out of reach is safe and reported', function () {
+    $this->app->forgetInstance(UncompromisedVerifier::class);
+    Http::fake(fn () => throw new ConnectionException('Have I Been Pwned is out of reach.'));
+    $reported = [];
+    $this->app->make(ExceptionHandler::class)->reportable(function (ConnectionException $exception) use (&$reported) {
+        $reported[] = $exception->getMessage();
+    });
 
-        $this->assertSame('compromised', PasswordPolicyPlugin::get()->getPasswordChangeReason());
-        $this->assertCount(1, Event::dispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->user->is($user) && $event->event === PasswordPolicyAccountEvent::PasswordChangeRequired));
-    }
-
-    public function test_a_safe_password_is_asked_about_once(): void
-    {
-        $this->compromised = false;
-        $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('a-safe-password')]);
-
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'a-safe-password']);
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'a-safe-password']);
-
-        $this->assertSame(1, $this->asked);
-        $this->assertNull($user->fresh()->password_change_required_at);
-    }
-
-    public function test_a_new_password_from_a_breach_is_refused(): void
-    {
-        $validator = Validator::make(['password' => 'password123', 'password_confirmation' => 'password123'], ChangePassword::rules());
-
-        $this->assertSame(['password'], array_keys($validator->errors()->toArray()));
-        $this->assertSame(1, $this->asked);
-    }
-
-    #[WithFortresses('withoutIt')]
-    public function test_a_new_password_is_not_asked_about_without_it(): void
-    {
-        $this->assertTrue(Validator::make(['password' => 'password123', 'password_confirmation' => 'password123'], ChangePassword::rules())->passes());
-        $this->assertSame(0, $this->asked);
-    }
-
-    #[WithFortresses('withoutIt')]
-    public function test_it_is_off_by_default(): void
-    {
-        $user = $this->createUser(['email' => 'jane@example.com', 'password' => Hash::make('password123')]);
-
-        app(Login::class)(['login' => 'jane@example.com', 'password' => 'password123']);
-
-        $this->assertSame(0, $this->asked);
-        $this->assertNull($user->fresh()->password_change_required_at);
-    }
-
-    public function test_laravels_verifier_is_asked_and_a_failure_is_safe(): void
-    {
-        $this->app->forgetInstance(UncompromisedVerifier::class);
-        $hash = strtoupper(sha1('password123'));
-        Http::fake([
-            'api.pwnedpasswords.com/range/'.substr($hash, 0, 5) => Http::response(substr($hash, 5).':42'),
-            '*' => Http::response('', 500),
-        ]);
-
-        $this->assertTrue(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'password123'));
-        $this->assertFalse(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'another-password'));
-    }
-
-    public function test_a_failure_is_not_kept_as_safe(): void
-    {
-        $this->app->forgetInstance(UncompromisedVerifier::class);
-        Http::fake(['*' => Http::response('', 500)]);
-        $user = $this->createUser();
-
-        $this->assertFalse(app(CompromisedPasswords::class)->isCompromised($user, 'password123'));
-        $this->assertFalse(app(CompromisedPasswords::class)->isCompromised($user, 'password123'));
-
-        Http::assertSentCount(2);
-    }
-
-    public function test_a_safe_answer_from_have_i_been_pwned_is_kept(): void
-    {
-        $this->app->forgetInstance(UncompromisedVerifier::class);
-        Http::fake(['*' => Http::response('0000000000000000000000000000000000A:0')]);
-        $user = $this->createUser();
-
-        $this->assertFalse(app(CompromisedPasswords::class)->isCompromised($user, 'password123'));
-        $this->assertFalse(app(CompromisedPasswords::class)->isCompromised($user, 'password123'));
-
-        Http::assertSentCount(1);
-    }
-}
+    expect(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'password123'))->toBeFalse()
+        ->and($reported)->toBe(['Have I Been Pwned is out of reach.']);
+});

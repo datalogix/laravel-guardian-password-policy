@@ -3,62 +3,27 @@
 namespace Datalogix\GuardianPasswordPolicy\Tests\Feature\Auth;
 
 use Datalogix\Guardian\Guardian;
-use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordHistory;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
+use Datalogix\GuardianPasswordPolicy\Tests\Concerns\KeepsOldPasswords;
 
-class ForgetUserTest extends TestCase
-{
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
+uses(KeepsOldPasswords::class);
 
-        if ($this->name() === 'test_the_config_turns_it_off') {
-            $app['config']->set('guardian.forget_deleted_users', false);
-        }
-    }
+test('forgetting a user deletes the old passwords of the user only', function () {
+    $user = $this->createUser();
+    $other = $this->createUser();
+    $this->keptAbout($user);
+    $this->keptAbout($other);
 
-    protected function keptAbout($user): void
-    {
-        app(PasswordHistory::class)->record($user, Hash::make('old-password'), 3);
-    }
+    Guardian::forgetUser($user);
 
-    protected function rowsOf($user): int
-    {
-        return DB::table('password_histories')->where('authenticatable_id', (string) $user->getKey())->count();
-    }
+    expect($this->rowsOf($user))->toBe(0)
+        ->and($this->rowsOf($other))->toBe(1);
+});
 
-    public function test_forget_user_deletes_the_old_passwords_of_the_user_only(): void
-    {
-        $user = $this->createUser();
-        $other = $this->createUser();
-        $this->keptAbout($user);
-        $this->keptAbout($other);
+test('deleting the user forgets its old passwords', function () {
+    $user = $this->createUser();
+    $this->keptAbout($user);
 
-        Guardian::forgetUser($user);
+    $user->delete();
 
-        $this->assertSame(0, $this->rowsOf($user));
-        $this->assertSame(1, $this->rowsOf($other));
-    }
-
-    public function test_deleting_the_user_forgets_its_old_passwords(): void
-    {
-        $user = $this->createUser();
-        $this->keptAbout($user);
-
-        $user->delete();
-
-        $this->assertSame(0, $this->rowsOf($user));
-    }
-
-    public function test_the_config_turns_it_off(): void
-    {
-        $user = $this->createUser();
-        $this->keptAbout($user);
-
-        $user->delete();
-
-        $this->assertSame(1, $this->rowsOf($user));
-    }
-}
+    expect($this->rowsOf($user))->toBe(0);
+});

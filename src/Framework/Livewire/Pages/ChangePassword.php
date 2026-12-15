@@ -2,9 +2,10 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Framework\Livewire\Pages;
 
+use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianPasswordPolicy\Actions\ChangePassword as ChangePasswordAction;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Livewire\Attributes\Locked;
@@ -18,6 +19,9 @@ class ChangePassword extends Page
     #[Locked]
     public ?string $reason = null;
 
+    /**
+     * @return void
+     */
     public function mount()
     {
         if (! PasswordPolicyPlugin::get()->requiresPasswordChange(Guardian::user())) {
@@ -27,15 +31,22 @@ class ChangePassword extends Page
         $this->reason = PasswordPolicyPlugin::get()->getPasswordChangeReason();
     }
 
+    /**
+     * @return mixed
+     */
     public function submit()
     {
         return $this->forgettingSecrets(function () {
             $action = app(ChangePasswordAction::class);
             $data = $this->validate($action::rules());
 
-            $action($data);
+            try {
+                $action($data);
+            } catch (PasswordConfirmationException $exception) {
+                return Guardian::redirectToPasswordConfirmation($exception, PasswordPolicyPlugin::get()->getChangePasswordUrl());
+            }
 
-            return app(PasswordPolicyPlugin::get()->getPasswordChangeFeature()->getResponse());
+            return PasswordPolicyPlugin::get()->getChangePasswordFeature()->makeResponse();
         }, 'password', 'password_confirmation');
     }
 }

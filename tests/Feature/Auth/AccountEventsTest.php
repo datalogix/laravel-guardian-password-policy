@@ -7,35 +7,32 @@ use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianPasswordPolicy\Enums\PasswordPolicyAccountEvent;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
 use Illuminate\Support\Facades\Event;
 
-class AccountEventsTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make())];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_a_required_password_change_is_recorded_with_its_reason(): void
-    {
-        Event::fake([AccountEventRecorded::class]);
-        $user = $this->createUser();
-        $fortress = Guardian::getCurrentOrDefaultFortress();
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make())]);
+});
 
-        $fortress->recordAccountEvent($user, PasswordPolicyAccountEvent::PasswordChangeRequired, ['reason' => 'compromised']);
+test('a required password change is recorded with its reason', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $user = $this->createUser();
+    $fortress = Guardian::getCurrentOrDefaultFortress();
 
-        Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->fortress === $fortress
-            && $event->user->is($user)
-            && $event->event === PasswordPolicyAccountEvent::PasswordChangeRequired
-            && $event->details === ['reason' => 'compromised']);
-    }
+    $fortress->recordAccountEvent($user, PasswordPolicyAccountEvent::PasswordChangeRequired, ['reason' => 'compromised']);
 
-    public function test_a_required_password_change_is_described_with_its_reason(): void
-    {
-        $this->assertStringContainsString('data breach', PasswordPolicyAccountEvent::PasswordChangeRequired->describe(['reason' => 'compromised']));
-        $this->assertSame(PasswordPolicyAccountEvent::PasswordChangeRequired->label(), PasswordPolicyAccountEvent::PasswordChangeRequired->describe());
-        $this->assertTrue(PasswordPolicyAccountEvent::PasswordChangeRequired->isKeptByDefault());
-        $this->assertFalse(PasswordPolicyAccountEvent::PasswordChangeRequired->isFailure());
-    }
-}
+    Event::assertDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->fortress === $fortress
+        && $event->user->is($user)
+        && $event->type === PasswordPolicyAccountEvent::PasswordChangeRequired
+        && $event->details === ['reason' => 'compromised']);
+});
+
+test('a required password change is described with its reason', function () {
+    $event = PasswordPolicyAccountEvent::PasswordChangeRequired;
+
+    expect($event->describe(['reason' => 'compromised']))->toContain('data breach')
+        ->and($event->describe())->toBe($event->label())
+        ->and($event->isKeptByDefault())->toBeTrue()
+        ->and($event->isFailure())->toBeFalse();
+});

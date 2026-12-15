@@ -3,18 +3,33 @@
 return [
 
     /**
-     * 🔐 User Column.
+     * 🗂️ Columns.
      *
-     * A timestamp or boolean: when set, the user chooses a new password after signing in. Cleared (`null` or
-     * `false`) once changed. Don't rename it after migrating: the rollback reads this name.
+     * The columns of the users table, added by the migrations of the plugin.
+     *
+     * - `password_change_required_at` – A timestamp or boolean: when set, the user chooses a new password after
+     *   logging in. Cleared (`null` or `false`) once changed.
+     * - `password_changed_at` – A timestamp: when the password was last changed, for `passwordExpireDays`.
+     *   Filled with the time of the migration for the users already there.
+     *
+     * Don't rename them after migrating: the rollback reads these names.
      */
-    'column' => 'password_change_required_at',
+    'columns' => [
+        'password_change_required_at' => 'password_change_required_at',
+        'password_changed_at' => 'password_changed_at',
+    ],
 
     /**
-     * 📋 History Table.
+     * 📋 Tables.
      *
-     * The previous passwords, hashed, on the `guardian.database_connection`. Don't rename it after migrating.
+     * On the `guardian.database_connection`.
+     *
+     * - `password_histories` – The previous passwords, hashed.
+     *
+     * Don't rename them after migrating: the rollback reads these names.
      */
-    'table' => 'password_histories',
+    'tables' => [
+        'password_histories' => 'guardian_password_histories',
+    ],
 
 ];

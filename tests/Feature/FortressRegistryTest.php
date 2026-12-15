@@ -2,32 +2,47 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Tests\Feature;
 
+use Datalogix\Guardian\Exceptions\PasswordConfirmationConfigurationException;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\FortressRegistry;
 use Datalogix\GuardianPasswordPolicy\Exceptions\PasswordChangeConfigurationException;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
+use Throwable;
 
-class FortressRegistryTest extends TestCase
-{
-    public function test_validate_throws_when_nothing_can_require_a_password_change(): void
-    {
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make(column: false)));
+test('validate throws when nothing can require a password change', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make(column: false)));
 
-        $this->expectException(PasswordChangeConfigurationException::class);
-        $this->expectExceptionMessage(PasswordChangeConfigurationException::nothingRequiresIt('default')->getMessage());
+    expect(fn () => $registry->validate())
+        ->toThrow(PasswordChangeConfigurationException::class, PasswordChangeConfigurationException::nothingRequiresIt('default')->getMessage());
+});
 
-        $registry->validate();
-    }
+test('validate throws when compromised passwords have no column to require it in', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make(requireWhen: fn () => false, column: false, requireWhenCompromised: true)));
 
-    public function test_validate_accepts_a_password_change_decided_by_require_when_alone(): void
-    {
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make(requireWhen: fn () => false, column: false)));
+    expect(fn () => $registry->validate())
+        ->toThrow(PasswordChangeConfigurationException::class, PasswordChangeConfigurationException::compromisedWithoutColumn('default')->getMessage());
+});
 
-        $registry->validate();
+test('validate accepts a password change decided by require when alone', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->id('default')->default()->passwordConfirmation()->plugin(PasswordPolicyPlugin::make(requireWhen: fn () => false, column: false)));
 
-        $this->addToAssertionCount(1);
-    }
-}
+    expect(fn () => $registry->validate())->not->toThrow(Throwable::class);
+});
+
+test('validate throws without the password confirmation', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make()));
+
+    expect(fn () => $registry->validate())
+        ->toThrow(PasswordConfirmationConfigurationException::class, PasswordConfirmationConfigurationException::missing('default', 'changePassword')->getMessage());
+});
+
+test('validate accepts no password confirmation when the page is off', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->id('default')->default()->plugin(PasswordPolicyPlugin::make(changePassword: false)));
+
+    expect(fn () => $registry->validate())->not->toThrow(Throwable::class);
+});

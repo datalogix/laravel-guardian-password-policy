@@ -1,5 +1,6 @@
 <?php
 
+use Datalogix\Guardian\Support\Database\GuardianTables;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordHistory;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
@@ -17,18 +18,11 @@ return new class extends Migration
         $schema = Schema::connection($this->getConnection());
         $tableName = app(PasswordHistory::class)->table();
 
-        if ($schema->hasTable($tableName)) {
-            if (! $schema->hasColumns($tableName, ['authenticatable_type', 'authenticatable_id', 'password', 'created_at'])) {
-                throw new RuntimeException(
-                    "A [{$tableName}] table already exists but is missing columns Guardian expects. ".
-                    'Rename or drop the pre-existing table so this migration can create its own.'
-                );
-            }
-
+        if (GuardianTables::isAlreadyCreated($schema, $tableName, ['authenticatable_type', 'authenticatable_id', 'password', 'created_at'])) {
             return;
         }
 
-        $schema->create($tableName, function (Blueprint $table) {
+        $schema->create($tableName, function (Blueprint $table): void {
             $table->id();
             // A string: the keys of the user may be UUIDs or ULIDs, not only integers.
             $table->string('authenticatable_type');

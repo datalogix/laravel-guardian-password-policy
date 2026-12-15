@@ -4,43 +4,37 @@ namespace Datalogix\GuardianPasswordPolicy;
 
 use BackedEnum;
 use Closure;
+use Datalogix\Guardian\AbstractPlugin;
 use Datalogix\Guardian\Enums\Framework;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Support\Database\UserAttributes;
 use Datalogix\GuardianPasswordPolicy\Enums\PasswordPolicyAccountEvent;
+use Datalogix\GuardianPasswordPolicy\Exceptions\ChangePasswordException;
 use Datalogix\GuardianPasswordPolicy\Exceptions\PasswordChangeConfigurationException;
-use Datalogix\GuardianPasswordPolicy\Exceptions\PasswordPolicyException;
-use Datalogix\GuardianPasswordPolicy\Features\PasswordChangeFeature;
+use Datalogix\GuardianPasswordPolicy\Features\ChangePasswordFeature;
 use Datalogix\GuardianPasswordPolicy\Framework\Inertia\Controllers\ChangePasswordController;
 use Datalogix\GuardianPasswordPolicy\Framework\Livewire\Pages\ChangePassword;
-use Datalogix\GuardianPasswordPolicy\Http\Middleware\RedirectIfPasswordChangeRequired;
 use Datalogix\GuardianPasswordPolicy\Rules\NotCompromised;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\CompromisedPasswords;
+use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordChangeTracker;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordHistory;
-use Datalogix\GuardianPluginKit\AbstractPlugin;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
 
 /**
  * What a password must be, for a fortress: one instance each, made with `PasswordPolicyPlugin::make(...)`.
- * A user signed in with a filled password change column, or one `requireWhen` returns true for, is sent
+ * A user logged in with a filled password change column, or one `requireWhen` returns true for, is sent
  * to the page until the password is changed. `column: false` relies on `requireWhen` alone. `history`
- * refuses that many previous passwords. `requireWhenCompromised` requires it on signing in with a password
+ * refuses that many previous passwords. `requireWhenCompromised` requires it on logging in with a password
  * found in data breaches (Have I Been Pwned, which only gets the start of its hash): it needs the column.
+ * `passwordExpireDays` requires it on logging in with a password that many days old.
  */
 class PasswordPolicyPlugin extends AbstractPlugin
 {
-    protected Fortress $fortress;
-
-    /**
-     * @var array<string, mixed>
-     */
-    protected array $options;
-
     protected ?Closure $passwordChangeRequirementPolicy = null;
 
     protected bool $passwordChangeUsesColumn = true;
@@ -49,93 +43,94 @@ class PasswordPolicyPlugin extends AbstractPlugin
 
     protected bool $passwordChangeWhenCompromised = false;
 
-    /**
-     * Takes what `configure()` takes.
-     */
-    public function __construct(
-        string|Closure|array|false|null $routeAction = null,
-        ?string $routeSlug = null,
-        ?string $routeName = null,
-        string|Closure|null $response = null,
-        int|false|null $maxAttempts = null,
-        BackedEnum|string|null $layout = null,
-        ?Closure $requireWhen = null,
-        ?bool $column = null,
-        int|false|null $history = null,
-        ?bool $requireWhenCompromised = null,
-    ) {
-        $this->options = array_filter(get_defined_vars(), fn ($value) => $value !== null);
-    }
+    protected int|false $passwordExpiresAfterDays = false;
 
     public function getId(): string
     {
         return 'password-policy';
     }
 
-    public static function for(Fortress $fortress): static
-    {
-        return $fortress->getPlugin(static::class);
-    }
-
     /**
-     * Whether the fortress has the plugin, with its page on.
+     * While its page is on.
      */
-    public static function enabledFor(Fortress $fortress): bool
+    public function isEnabled(): bool
     {
-        return $fortress->hasPlugin(static::class) && static::for($fortress)->getPasswordChangeFeature()->hasFeature();
+        return $this->getChangePasswordFeature()->isEnabled();
     }
 
-    public function register(Fortress $fortress): void
+    protected function setUp(Fortress $fortress): void
     {
-        $this->fortress = $fortress;
-
         Guardian::registerPages(Framework::Livewire, ['change-password' => ChangePassword::class]);
         Guardian::registerPages(Framework::Inertia, ['change-password' => ChangePasswordController::class]);
 
-        $fortress->feature(PasswordChangeFeature::class);
-
-        $this->configure(...$this->options);
+        $fortress->feature(ChangePasswordFeature::class);
+        $this->getChangePasswordFeature()->configure();
 
         $migrations = dirname(__DIR__).'/database/migrations/';
 
         $fortress
-            ->signedInRequirement(
+            ->authenticatedRequirement(
                 'password-change',
-                fn (?Authenticatable $user) => $this->requiresPasswordChange($user),
-                fn () => Redirector::redirect($this->passwordChangeUrl()),
+                fn (?Authenticatable $user): bool => $this->requiresPasswordChange($user),
+                fn (): ?string => $this->getChangePasswordUrl(),
                 before: 'email-verification',
             )
-            ->authenticatedRouteMiddleware([fn () => $this->getPasswordChangeMiddleware()])
-            ->newPasswordRules(fn () => $this->shouldRequireChangeWhenCompromised() ? [new NotCompromised] : [])
-            ->savingPassword(fn (Model $user, string $password, string $reason) => $this->checkHistory($user, $password, $reason))
-            ->passwordVerified(fn (Model $user, string $password) => $this->requireChangeIfCompromised($user, $password))
-            ->migration($migrations.'2026_01_01_000003_add_password_change_column_to_users_table.php', fn () => $this->usesPasswordChangeColumn())
-            ->migration($migrations.'2026_01_01_000004_create_password_histories_table.php', fn () => $this->usesPasswordHistory());
+            ->newPasswordRules('password-policy', fn (): array => $this->shouldRequireChangeWhenCompromised() ? [new NotCompromised] : [])
+            ->savingPassword('password-policy', fn (Model $user, string $password, string $reason): ?array => $this->checkHistory($user, $password, $reason))
+            ->passwordVerified('password-policy', fn (Model $user, string $password) => $this->checkOnLogin($user, $password))
+            ->migration($migrations.'2026_01_01_000900_add_password_change_column_to_users_table.php', fn (): bool => $this->usesPasswordChangeColumn())
+            ->migration($migrations.'2026_01_01_000901_create_password_histories_table.php', fn (): bool => $this->usesPasswordHistory())
+            ->migration($migrations.'2026_01_01_000902_add_password_changed_at_column_to_users_table.php', fn (): bool => $this->usesPasswordExpiry());
     }
 
     public function validate(Fortress $fortress): void
     {
-        if ($this->getPasswordChangeFeature()->hasFeature() && ! $this->usesPasswordChangeColumn() && ! $this->hasPasswordChangeRequirementPolicy()) {
+        if ($this->getChangePasswordFeature()->isEnabled() && ! $this->usesPasswordChangeColumn() && ! $this->hasPasswordChangeRequirementPolicy() && ! $this->usesPasswordExpiry()) {
             throw PasswordChangeConfigurationException::nothingRequiresIt($fortress->getId());
+        }
+
+        if ($this->passwordChangeWhenCompromised && $this->getChangePasswordFeature()->isEnabled() && ! $this->passwordChangeUsesColumn) {
+            throw PasswordChangeConfigurationException::compromisedWithoutColumn($fortress->getId());
+        }
+
+        // Outside the session of the login that found it required, the change asks to confirm the password.
+        if ($this->getChangePasswordFeature()->isEnabled()) {
+            $fortress->ensurePasswordConfirmation('changePassword');
         }
     }
 
     /**
      * Only what is passed changes: calling it again keeps the rest.
+     *
+     * @param  string|Closure|array<int, string>|false|null  $changePasswordRouteAction
+     * @param  list<string>|null  $changePasswordAliases
      */
     public function configure(
-        string|Closure|array|false|null $routeAction = null,
-        ?string $routeSlug = null,
-        ?string $routeName = null,
-        string|Closure|null $response = null,
-        int|false|null $maxAttempts = null,
-        BackedEnum|string|null $layout = null,
+        ?bool $changePassword = null,
+        string|Closure|array|false|null $changePasswordRouteAction = null,
+        ?string $changePasswordRouteSlug = null,
+        ?string $changePasswordRouteName = null,
+        string|Closure|null $changePasswordResponse = null,
+        int|false|null $changePasswordMaxAttempts = null,
+        BackedEnum|string|null $changePasswordLayout = null,
+        ?array $changePasswordAliases = null,
         ?Closure $requireWhen = null,
         ?bool $column = null,
         int|false|null $history = null,
         ?bool $requireWhenCompromised = null,
+        int|false|null $passwordExpireDays = null,
     ): static {
-        $this->getPasswordChangeFeature()->configure($routeAction, $routeSlug, $routeName, $response, $maxAttempts, $layout);
+        $this->configureFeature(
+            $this->getChangePasswordFeature(),
+            $changePassword,
+            $changePasswordRouteAction,
+            $changePasswordRouteSlug,
+            $changePasswordRouteName,
+            $changePasswordResponse,
+            $changePasswordMaxAttempts,
+            $changePasswordLayout,
+            $changePasswordAliases,
+        );
 
         $this->passwordChangeRequirementPolicy = $requireWhen ?? $this->passwordChangeRequirementPolicy;
         $this->passwordChangeUsesColumn = $column ?? $this->passwordChangeUsesColumn;
@@ -145,58 +140,83 @@ class PasswordPolicyPlugin extends AbstractPlugin
             $this->passwordChangeHistory = $history !== false && $history > 0 ? $history : false;
         }
 
+        if ($passwordExpireDays !== null) {
+            $this->passwordExpiresAfterDays = $passwordExpireDays !== false && $passwordExpireDays > 0 ? $passwordExpireDays : false;
+        }
+
         return $this;
     }
 
-    public function getFortress(): Fortress
+    public function getChangePasswordFeature(): ChangePasswordFeature
     {
-        return $this->fortress;
-    }
-
-    public function getPasswordChangeFeature(): PasswordChangeFeature
-    {
-        return $this->fortress->getFeature(PasswordChangeFeature::class);
+        return $this->fortress->getFeature(ChangePasswordFeature::class);
     }
 
     /**
-     * Ends the sessions of an account taken over, like `Guardian::signOutEverywhere()`, and with
+     * Ends the sessions of an account taken over, like `Guardian::logoutEverywhere()`, and with
      * `requirePasswordChange` makes it choose a new password, told in the same alert.
+     *
+     * @param  Model&Authenticatable  $user
      */
-    public function signOutEverywhere(Model $user, bool $requirePasswordChange = false): int
+    public function logoutEverywhere(Model $user, bool $requirePasswordChange = false): int
     {
         if (! $requirePasswordChange) {
-            return $this->fortress->signOutEverywhere($user);
+            return $this->fortress->logoutEverywhere($user);
         }
 
         // First: without the column it throws before anything was done.
         $this->requirePasswordChange($user, alert: false);
 
-        return $this->fortress->signOutEverywhere($user, notes: ['You will choose a new password the next time you sign in.']);
+        return $this->fortress->logoutEverywhere($user, notes: ['You will choose a new password the next time you log in.']);
     }
 
     /**
-     * Before a new password is saved: one used recently is refused, and the previous one is kept. A reset is
-     * not refused for keeping the current password otherwise. Choosing it counts as the change asked for.
+     * Before a new password is saved, for each fortress of the user: one used recently is refused. A reset is
+     * not refused for keeping the current password otherwise. The previous one is kept once, on saving the
+     * user, after every fortress checked it. Choosing it counts as the change asked for.
      *
      * @return array<string, mixed>|null
      */
     protected function checkHistory(Model $user, string $password, string $reason): ?array
     {
+        assert($user instanceof Authenticatable);
+
         $limit = $this->getPasswordHistoryLimit();
 
-        if ($limit !== false && $reason !== 'invitation') {
+        if ($reason === 'invitation') {
+            app(PasswordChangeTracker::class)->skipHistory($user);
+        } elseif ($limit !== false) {
             $history = app(PasswordHistory::class);
 
             if (($reason === 'reset' && Hash::check($password, $user->getAuthPassword())) || $history->contains($user, $password, $limit)) {
-                throw PasswordPolicyException::recentlyUsed();
+                throw ChangePasswordException::recentlyUsed();
             }
-
-            $history->record($user, $user->getAuthPassword(), $limit);
         }
 
         return $this->clearedPasswordChangeColumn($user);
     }
 
+    /**
+     * Once the password typed on logging in was right. A change required by then doesn't ask this session for
+     * the current password: it was just typed.
+     */
+    protected function checkOnLogin(Model $user, string $password): void
+    {
+        assert($user instanceof Authenticatable);
+
+        $this->requireChangeIfCompromised($user, $password);
+        $this->requireChangeIfExpired($user);
+
+        if ($this->requiresPasswordChange($user)) {
+            Session::put($this->sessionKey('required-on-login'), $user->getAuthIdentifier());
+        } else {
+            Session::forget($this->sessionKey('required-on-login'));
+        }
+    }
+
+    /**
+     * @param  Model&Authenticatable  $user
+     */
     protected function requireChangeIfCompromised(Model $user, string $password): void
     {
         // Also once required: this session's page tells why.
@@ -204,48 +224,104 @@ class PasswordPolicyPlugin extends AbstractPlugin
             return;
         }
 
-        $this->rememberPasswordChangeReason('compromised');
+        $this->rememberPasswordChangeReason('compromised', $user);
 
         if (! $this->passwordChangeColumnRequiresIt($user)) {
             $this->requirePasswordChange($user, alert: false, reason: 'compromised');
         }
     }
 
+    /**
+     * Only on logging in with the password: a user who logs in another way, like with a provider, may never
+     * have known the one made up for the account.
+     *
+     * @param  Model&Authenticatable  $user
+     */
+    protected function requireChangeIfExpired(Model $user): void
+    {
+        if (! $this->passwordHasExpired($user)) {
+            Session::forget($this->sessionKey('expired'));
+
+            return;
+        }
+
+        Session::put($this->sessionKey('expired'), $user->getAuthIdentifier());
+
+        if ($this->getPasswordChangeReason($user) === null) {
+            $this->rememberPasswordChangeReason('expired', $user);
+        }
+    }
+
+    /**
+     * Whether this session's login with the password found the change required: then it was just typed.
+     */
+    public function passwordChangeRequiredOnLogin(Authenticatable $user): bool
+    {
+        return $this->sessionIsFor('required-on-login', $user);
+    }
+
+    /**
+     * @param  Model&Authenticatable  $user
+     */
+    protected function passwordExpiredOnLogin(Model $user): bool
+    {
+        return $this->sessionIsFor('expired', $user) && $this->passwordHasExpired($user);
+    }
+
+    protected function sessionIsFor(string $name, Authenticatable $user): bool
+    {
+        $id = Session::get($this->sessionKey($name));
+
+        return $id !== null && (string) $id === (string) $user->getAuthIdentifier();
+    }
+
     public function requiresPasswordChange(?Authenticatable $user): bool
     {
-        if (! $user || ! $this->getPasswordChangeFeature()->hasFeature()) {
+        if (! $user instanceof Authenticatable || ! $this->getChangePasswordFeature()->isEnabled()) {
             return false;
         }
 
-        if ($user instanceof Model && $this->passwordChangeColumnRequiresIt($user)) {
+        if ($user instanceof Model && ($this->passwordChangeColumnRequiresIt($user) || $this->passwordExpiredOnLogin($user))) {
             return true;
         }
 
-        return $this->passwordChangeRequirementPolicy
+        return $this->passwordChangeRequirementPolicy instanceof Closure
             && ($this->passwordChangeRequirementPolicy)($user, $this->fortress) === true;
     }
 
     /**
-     * Why this session must change the password, for its page to tell: `compromised`.
+     * Why this session's user must change the password, for its page to tell: `compromised` or `expired`. Kept
+     * with the user it belongs to, the one logged in by default: another user of the session never sees it.
      */
-    public function rememberPasswordChangeReason(string $reason): void
+    public function rememberPasswordChangeReason(string $reason, ?Authenticatable $user = null): void
     {
-        Session::put($this->passwordChangeReasonKey(), $reason);
+        Session::put($this->sessionKey('reason'), $reason);
+        Session::put($this->sessionKey('reason-for'), ($user ?? $this->fortress->user())?->getAuthIdentifier());
     }
 
-    public function getPasswordChangeReason(): ?string
+    public function getPasswordChangeReason(?Authenticatable $user = null): ?string
     {
-        return Session::get($this->passwordChangeReasonKey());
+        $user ??= $this->fortress->user();
+
+        return $user instanceof Authenticatable && $this->sessionIsFor('reason-for', $user)
+            ? Session::get($this->sessionKey('reason'))
+            : null;
     }
 
-    public function forgetPasswordChangeReason(): void
+    /**
+     * Once the password changed: what this session's login found is no longer true.
+     */
+    public function forgetPasswordChangeSession(): void
     {
-        Session::forget($this->passwordChangeReasonKey());
+        foreach (['reason', 'reason-for', 'expired', 'required-on-login'] as $name) {
+            Session::forget($this->sessionKey($name));
+        }
     }
 
-    protected function passwordChangeReasonKey(): string
+    protected function sessionKey(string $name): string
     {
-        return 'guardian_password_change_reason_'.$this->fortress->getGuard();
+        // Per guard, not per fortress: a user logged in to one fortress is logged in to all of its guard.
+        return 'guardian.password-policy.'.$this->fortress->getGuard().'.'.$name;
     }
 
     public function shouldRequireChangeWhenCompromised(): bool
@@ -260,7 +336,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
     public function requirePasswordChange(Model $user, bool $alert = true, ?string $reason = null): void
     {
         // Without the page, nothing would send the user to change it, nor its column be migrated.
-        if (! $this->getPasswordChangeFeature()->hasFeature()) {
+        if (! $this->getChangePasswordFeature()->isEnabled()) {
             throw PasswordChangeConfigurationException::disabled($this->fortress->getId());
         }
 
@@ -271,11 +347,13 @@ class PasswordPolicyPlugin extends AbstractPlugin
 
         $details = array_filter(['reason' => $reason]);
 
-        $this->fortress->recordAccountEvent($user, PasswordPolicyAccountEvent::PasswordChangeRequired, $details, tellUser: $alert);
+        $this->fortress->recordAccountEvent($user, PasswordPolicyAccountEvent::PasswordChangeRequired, $details, notifyUser: $alert);
     }
 
     /**
      * The value that marks the change as done, or null when the model has no such column.
+     *
+     * @return array<string, bool|null>|null
      */
     public function clearedPasswordChangeColumn(Model $user): ?array
     {
@@ -290,7 +368,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
 
     public function usesPasswordChangeColumn(): bool
     {
-        return $this->getPasswordChangeFeature()->hasFeature() && $this->passwordChangeUsesColumn;
+        return $this->getChangePasswordFeature()->isEnabled() && $this->passwordChangeUsesColumn;
     }
 
     /**
@@ -298,7 +376,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
      */
     public function getPasswordHistoryLimit(): int|false
     {
-        return $this->getPasswordChangeFeature()->hasFeature() ? $this->passwordChangeHistory : false;
+        return $this->getChangePasswordFeature()->isEnabled() ? $this->passwordChangeHistory : false;
     }
 
     public function usesPasswordHistory(): bool
@@ -306,9 +384,44 @@ class PasswordPolicyPlugin extends AbstractPlugin
         return $this->getPasswordHistoryLimit() !== false;
     }
 
+    public function getPasswordExpiryDays(): int|false
+    {
+        return $this->getChangePasswordFeature()->isEnabled() ? $this->passwordExpiresAfterDays : false;
+    }
+
+    public function usesPasswordExpiry(): bool
+    {
+        return $this->getPasswordExpiryDays() !== false;
+    }
+
+    public function getPasswordChangedColumn(): string
+    {
+        return config('guardian-password-policy.columns.password_changed_at') ?? 'password_changed_at';
+    }
+
+    /**
+     * Counted from the last change, which saving the user fills, or from `created_at` for an account saved
+     * without the model, like by a bulk insert: the users already there got the time of the migration. A user without a password has none to expire. Only logging in with the
+     * password requires the change for it.
+     *
+     * @param  Model&Authenticatable  $user
+     */
+    public function passwordHasExpired(Model $user): bool
+    {
+        $days = $this->getPasswordExpiryDays();
+
+        if ($days === false || blank($user->getAuthPassword())) {
+            return false;
+        }
+
+        $since = UserAttributes::get($user, $this->getPasswordChangedColumn()) ?? UserAttributes::get($user, 'created_at');
+
+        return $since !== null && Carbon::parse($since)->addDays($days)->isPast();
+    }
+
     public function hasPasswordChangeRequirementPolicy(): bool
     {
-        return $this->passwordChangeRequirementPolicy !== null;
+        return $this->passwordChangeRequirementPolicy instanceof Closure;
     }
 
     public function getPasswordChangeColumn(): ?string
@@ -317,7 +430,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
             return null;
         }
 
-        return config('guardian-password-policy.column') ?? 'password_change_required_at';
+        return config('guardian-password-policy.columns.password_change_required_at') ?? 'password_change_required_at';
     }
 
     /**
@@ -337,15 +450,8 @@ class PasswordPolicyPlugin extends AbstractPlugin
         return $user->hasCast($column, ['bool', 'boolean']) || is_bool($value) || is_int($value) || in_array($value, ['0', '1'], true);
     }
 
-    public function getPasswordChangeMiddleware(): ?string
+    public function getChangePasswordUrl(): ?string
     {
-        return $this->getPasswordChangeFeature()->hasFeature()
-            ? RedirectIfPasswordChangeRequired::class
-            : null;
-    }
-
-    public function passwordChangeUrl(): ?string
-    {
-        return $this->getPasswordChangeFeature()->getUrl();
+        return $this->getChangePasswordFeature()->getUrl();
     }
 }

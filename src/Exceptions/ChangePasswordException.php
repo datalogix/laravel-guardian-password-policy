@@ -4,7 +4,7 @@ namespace Datalogix\GuardianPasswordPolicy\Exceptions;
 
 use Illuminate\Validation\ValidationException;
 
-class PasswordPolicyException extends ValidationException
+class ChangePasswordException extends ValidationException
 {
     public static function notRequired(): static
     {

@@ -3,21 +3,13 @@
 namespace Datalogix\GuardianPasswordPolicy\Enums;
 
 use Datalogix\Guardian\Contracts\SecurityEventType;
-use Datalogix\Guardian\Fortress;
+use Datalogix\Guardian\Enums\Concerns\HasSecurityEventDefaults;
 
 enum PasswordPolicyAccountEvent: string implements SecurityEventType
 {
+    use HasSecurityEventDefaults;
+
     case PasswordChangeRequired = 'password_change_required';
-
-    public function isKeptByDefault(): bool
-    {
-        return true;
-    }
-
-    public function isFailure(): bool
-    {
-        return false;
-    }
 
     public function describe(array $details = []): string
     {
@@ -40,30 +32,25 @@ enum PasswordPolicyAccountEvent: string implements SecurityEventType
     {
         return [
             ...(($details['reason'] ?? null) === 'compromised' ? [__('Your password appeared in a data breach of another website, so others may know it.')] : []),
-            __('You will choose a new password the next time you sign in.'),
+            __('You will choose a new password the next time you log in.'),
         ];
     }
 
     /**
      * The application tells of what it does itself.
      */
-    public function isSentByDefault(): bool
+    public function isNotifiedByDefault(): bool
     {
         return false;
     }
 
-    public function isCausedByTheApplication(): bool
+    public function isCausedByApplication(): bool
     {
         return true;
     }
 
-    public function isUndoneByResettingThePassword(): bool
+    public function isRecoverableByPasswordReset(): bool
     {
         return true;
-    }
-
-    public function action(array $details, Fortress $fortress): ?array
-    {
-        return null;
     }
 }

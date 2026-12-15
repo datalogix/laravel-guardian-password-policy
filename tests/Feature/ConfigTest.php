@@ -2,242 +2,220 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Tests\Feature;
 
+use Datalogix\Guardian\Exceptions\TableConfigurationException;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\FortressRegistry;
+use Datalogix\Guardian\Testing\Fixtures\Admin;
+use Datalogix\Guardian\Testing\Fixtures\OtherConnectionAdmin;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyServiceProvider;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordHistory;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\Admin;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\OtherConnectionAdmin;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
-use RuntimeException;
 
-class ConfigTest extends TestCase
-{
-    public function test_the_table_can_be_renamed(): void
-    {
-        // An application has one set of tables, and index names are database-wide.
-        Schema::drop('password_histories');
+test('the table can be renamed', function () {
+    // An application has one set of tables, and index names are database-wide.
+    Schema::drop('guardian_password_histories');
 
-        config(['guardian-password-policy.table' => 'guardian_password_histories']);
+    config(['guardian-password-policy.tables.password_histories' => 'custom_password_histories']);
 
-        $passwordHistories = $this->packageMigrationPaths()[1];
-        (require $passwordHistories)->up();
+    $passwordHistories = $this->packageMigrationPaths()[1];
+    (require $passwordHistories)->up();
 
-        $this->assertTrue(Schema::hasTable('guardian_password_histories'));
+    expect(Schema::hasTable('custom_password_histories'))->toBeTrue();
 
-        app(PasswordHistory::class)->record($this->createUser(), 'old-hash', 5);
+    app(PasswordHistory::class)->record($this->createUser(), 'old-hash', 5);
 
-        $this->assertDatabaseHas('guardian_password_histories', ['password' => 'old-hash']);
+    $this->assertDatabaseHas('custom_password_histories', ['password' => 'old-hash']);
 
-        (require $passwordHistories)->down();
+    (require $passwordHistories)->down();
 
-        $this->assertFalse(Schema::hasTable('guardian_password_histories'));
-    }
+    expect(Schema::hasTable('custom_password_histories'))->toBeFalse();
+});
 
-    public function test_a_missing_users_table_stops_the_migration_before_changing_any_table(): void
-    {
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
+test('a missing users table stops the migration before changing any table', function () {
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
 
-        config(['guardian.tables.users' => ['admins', 'missing_table']]);
+    config(['guardian.tables.users' => ['admins', 'missing_table']]);
 
-        $migration = require $this->packageMigrationPaths()[0];
+    $migration = require $this->packageMigrationPaths()[0];
 
-        try {
-            $migration->up();
-            $this->fail('The migration ran with a missing users table.');
-        } catch (RuntimeException $exception) {
-            $this->assertStringContainsString('[missing_table] table of guardian.tables.users does not exist', $exception->getMessage());
-        }
+    expect(fn () => $migration->up())
+        ->toThrow(TableConfigurationException::class, 'The users table [missing_table], of `guardian.tables.users`, does not exist')
+        ->and(Schema::hasColumn('admins', 'password_change_required_at'))->toBeFalse();
 
-        $this->assertFalse(Schema::hasColumn('admins', 'password_change_required_at'));
+    // Rolling back skips the table that is not there.
+    $migration->down();
+});
 
-        // Rolling back skips the table that is not there.
-        $migration->down();
-    }
+test('a pretended migration lists the changes without checking the tables', function () {
+    Schema::table('users', fn ($table) => $table->dropColumn('password_change_required_at'));
+    $migration = require $this->packageMigrationPaths()[0];
 
-    public function test_a_pretended_migration_lists_the_changes_without_checking_the_tables(): void
-    {
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
+    $queries = DB::connection()->pretend(fn () => $migration->up());
 
-        $queries = DB::connection()->pretend(fn () => $migration->up());
+    $alters = array_filter(array_column($queries, 'query'), fn (string $query): bool => str_starts_with($query, 'alter table'));
 
-        $alters = array_filter(array_column($queries, 'query'), fn (string $query): bool => str_starts_with($query, 'alter table'));
+    expect(implode("\n", $alters))->toContain('password_change_required_at')
+        ->and(Schema::hasColumn('users', 'password_change_required_at'))->toBeFalse();
+});
 
-        $this->assertStringContainsString('password_change_required_at', implode("\n", $alters));
-        $this->assertFalse(Schema::hasColumn('users', 'password_change_required_at'));
-    }
+test('a users model class puts the column on its own connection', function () {
+    config(['database.connections.admins' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
 
-    public function test_a_users_model_class_puts_the_column_on_its_own_connection(): void
-    {
-        config(['database.connections.admins' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+    Schema::connection('admins')->create('admins', function ($table) {
+        $table->id();
+    });
 
-        Schema::connection('admins')->create('admins', function ($table) {
-            $table->id();
-        });
+    // A table with the same name on the default connection must be left alone.
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
 
-        // A table with the same name on the default connection must be left alone.
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
+    config(['guardian.tables.users' => ['users', OtherConnectionAdmin::class]]);
 
-        config(['guardian.tables.users' => ['users', OtherConnectionAdmin::class]]);
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
 
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->up();
+    expect(Schema::connection('admins')->hasColumn('admins', 'password_change_required_at'))->toBeTrue()
+        ->and(Schema::hasColumn('admins', 'password_change_required_at'))->toBeFalse();
 
-        $this->assertTrue(Schema::connection('admins')->hasColumn('admins', 'password_change_required_at'));
-        $this->assertFalse(Schema::hasColumn('admins', 'password_change_required_at'));
+    $migration->down();
 
-        $migration->down();
+    expect(Schema::connection('admins')->hasColumn('admins', 'password_change_required_at'))->toBe(! $this->dropsColumnsOnRollback('admins'))
+        ->and(Schema::hasColumn('users', 'password_change_required_at'))->toBe(! $this->dropsColumnsOnRollback());
+});
 
-        $this->assertFalse(Schema::connection('admins')->hasColumn('admins', 'password_change_required_at'));
-        $this->assertFalse(Schema::hasColumn('users', 'password_change_required_at'));
-    }
+test('without configured users tables the models of the fortresses using the column get it', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
 
-    public function test_without_configured_users_tables_the_models_of_the_fortresses_using_the_column_get_it(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
 
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make()));
+    $registry->register(Fortress::make()->admin()->guard('admin')->plugin(PasswordPolicyPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
 
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make()));
-        $registry->register(Fortress::make()->admin()->guard('admin')->plugin(PasswordPolicyPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
+    config(['guardian.tables.users' => null]);
 
-        config(['guardian.tables.users' => null]);
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
 
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
+    expect(Schema::hasColumn('users', 'password_change_required_at'))->toBeTrue()
+        ->and(Schema::hasColumn('admins', 'password_change_required_at'))->toBeTrue();
 
-        $this->assertTrue(Schema::hasColumn('users', 'password_change_required_at'));
-        $this->assertTrue(Schema::hasColumn('admins', 'password_change_required_at'));
+    $migration->down();
 
-        $migration->down();
+    expect(Schema::hasColumn('users', 'password_change_required_at'))->toBe(! $this->dropsColumnsOnRollback())
+        ->and(Schema::hasColumn('admins', 'password_change_required_at'))->toBe(! $this->dropsColumnsOnRollback());
+});
 
-        $this->assertFalse(Schema::hasColumn('users', 'password_change_required_at'));
-        $this->assertFalse(Schema::hasColumn('admins', 'password_change_required_at'));
-    }
+test('without configured users tables a fortress without the column leaves its table alone', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
 
-    public function test_without_configured_users_tables_a_fortress_without_the_column_leaves_its_table_alone(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
 
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make()));
+    $registry->register(Fortress::make()->admin()->guard('admin'));
+    $this->app->instance(FortressRegistry::class, $registry);
 
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make()));
-        $registry->register(Fortress::make()->admin()->guard('admin'));
-        $this->app->instance(FortressRegistry::class, $registry);
+    config(['guardian.tables.users' => null]);
 
-        config(['guardian.tables.users' => null]);
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
 
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
+    expect(Schema::hasColumn('users', 'password_change_required_at'))->toBeTrue()
+        ->and(Schema::hasColumn('admins', 'password_change_required_at'))->toBeFalse();
+});
 
-        $this->assertTrue(Schema::hasColumn('users', 'password_change_required_at'));
-        $this->assertFalse(Schema::hasColumn('admins', 'password_change_required_at'));
-    }
+test('without configured users tables or an eloquent provider the users table gets the column', function () {
+    $this->app['config']->set('auth.providers.database_users', ['driver' => 'database', 'table' => 'users']);
+    $this->app['config']->set('auth.guards.database', ['driver' => 'session', 'provider' => 'database_users']);
 
-    public function test_without_configured_users_tables_or_an_eloquent_provider_the_users_table_gets_the_column(): void
-    {
-        $this->app['config']->set('auth.providers.database_users', ['driver' => 'database', 'table' => 'users']);
-        $this->app['config']->set('auth.guards.database', ['driver' => 'session', 'provider' => 'database_users']);
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->guard('database')->plugin(PasswordPolicyPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
 
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->guard('database')->plugin(PasswordPolicyPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
+    config(['guardian.tables.users' => null]);
 
-        config(['guardian.tables.users' => null]);
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
 
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
+    expect(Schema::hasColumn('users', 'password_change_required_at'))->toBeTrue();
+});
 
-        $this->assertTrue(Schema::hasColumn('users', 'password_change_required_at'));
-    }
+test('a missing table of a fortress model names the fortress', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
 
-    public function test_a_missing_table_of_a_fortress_model_names_the_fortress(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->admin()->guard('admin')->plugin(PasswordPolicyPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
 
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->admin()->guard('admin')->plugin(PasswordPolicyPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
+    config(['guardian.tables.users' => null]);
 
-        config(['guardian.tables.users' => null]);
+    expect(fn () => (require $this->packageMigrationPaths()[0])->up())
+        ->toThrow(TableConfigurationException::class, 'The users table [admins], of the model ['.Admin::class.'] of the fortress [admin], does not exist');
+});
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('The [admins] table of the model ['.Admin::class.'] of the [admin] fortress does not exist.');
+test('the history lives on guardians connection', function () {
+    config([
+        'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+        'guardian.database_connection' => 'guardian',
+    ]);
 
-        (require $this->packageMigrationPaths()[0])->up();
-    }
+    $passwordHistories = $this->packageMigrationPaths()[1];
+    (require $passwordHistories)->up();
 
-    public function test_the_history_lives_on_guardians_connection(): void
-    {
-        config([
-            'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
-            'guardian.database_connection' => 'guardian',
-        ]);
+    expect(Schema::connection('guardian')->hasTable('guardian_password_histories'))->toBeTrue();
 
-        $passwordHistories = $this->packageMigrationPaths()[1];
-        (require $passwordHistories)->up();
+    app(PasswordHistory::class)->record($this->createUser(), 'old-hash', 5);
 
-        $this->assertTrue(Schema::connection('guardian')->hasTable('password_histories'));
+    expect(DB::connection('guardian')->table('guardian_password_histories')->where('password', 'old-hash')->count())->toBe(1);
+    $this->assertDatabaseCount('guardian_password_histories', 0);
 
-        app(PasswordHistory::class)->record($this->createUser(), 'old-hash', 5);
+    (require $passwordHistories)->down();
 
-        $this->assertSame(1, DB::connection('guardian')->table('password_histories')->where('password', 'old-hash')->count());
-        $this->assertDatabaseCount('password_histories', 0);
+    expect(Schema::connection('guardian')->hasTable('guardian_password_histories'))->toBeFalse()
+        ->and(Schema::hasTable('guardian_password_histories'))->toBeTrue();
+});
 
-        (require $passwordHistories)->down();
+test('the migrations are published with guardians', function () {
+    $paths = ServiceProvider::pathsToPublish(PasswordPolicyServiceProvider::class, 'guardian-migrations');
 
-        $this->assertFalse(Schema::connection('guardian')->hasTable('password_histories'));
-        $this->assertTrue(Schema::hasTable('password_histories'));
-    }
+    expect(array_map(realpath(...), array_keys($paths)))->toBe([realpath(dirname(__DIR__, 2).'/database/migrations')])
+        ->and(array_values($paths))->toBe([database_path('migrations')]);
+});
 
-    public function test_the_migrations_are_published_with_guardians(): void
-    {
-        $paths = ServiceProvider::pathsToPublish(PasswordPolicyServiceProvider::class, 'guardian-migrations');
+test('the column can be renamed', function () {
+    config(['guardian-password-policy.columns.password_change_required_at' => 'guardian_password_change_required_at']);
 
-        $this->assertSame([realpath(dirname(__DIR__, 2).'/database/migrations')], array_map('realpath', array_keys($paths)));
-        $this->assertSame([database_path('migrations')], array_values($paths));
-    }
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
 
-    public function test_the_column_can_be_renamed(): void
-    {
-        config(['guardian-password-policy.column' => 'guardian_password_change_required_at']);
+    expect(Schema::hasColumn('users', 'guardian_password_change_required_at'))->toBeTrue();
 
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->up();
+    $fortress = Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make());
+    $user = $this->createUser(['guardian_password_change_required_at' => now()]);
 
-        $this->assertTrue(Schema::hasColumn('users', 'guardian_password_change_required_at'));
+    expect(PasswordPolicyPlugin::for($fortress)->passwordChangeColumnRequiresIt($user->fresh()))->toBeTrue()
+        ->and(PasswordPolicyPlugin::for($fortress)->passwordChangeColumnRequiresIt($this->createUser(['password_change_required_at' => now()])))->toBeFalse();
 
-        $fortress = Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make());
-        $user = $this->createUser(['guardian_password_change_required_at' => now()]);
+    $migration->down();
 
-        $this->assertTrue(PasswordPolicyPlugin::for($fortress)->passwordChangeColumnRequiresIt($user->fresh()));
-        $this->assertFalse(PasswordPolicyPlugin::for($fortress)->passwordChangeColumnRequiresIt($this->createUser(['password_change_required_at' => now()])));
-
-        $migration->down();
-
-        $this->assertFalse(Schema::hasColumn('users', 'guardian_password_change_required_at'));
-        $this->assertTrue(Schema::hasColumn('users', 'password_change_required_at'));
-    }
-}
+    expect(Schema::hasColumn('users', 'guardian_password_change_required_at'))->toBe(! $this->dropsColumnsOnRollback())
+        ->and(Schema::hasColumn('users', 'password_change_required_at'))->toBeTrue();
+});

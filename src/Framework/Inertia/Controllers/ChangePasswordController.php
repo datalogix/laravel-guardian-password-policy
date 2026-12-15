@@ -2,9 +2,10 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Framework\Inertia\Controllers;
 
+use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianPasswordPolicy\Actions\ChangePassword as ChangePasswordAction;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Illuminate\Http\Request;
@@ -28,20 +29,27 @@ class ChangePasswordController extends PageController
     protected function props(Request $request): array
     {
         return [
-            'logoutUrl' => Guardian::logoutUrl(),
+            'logoutUrl' => Guardian::getLogoutUrl(),
             'reason' => PasswordPolicyPlugin::get()->getPasswordChangeReason(),
         ];
     }
 
+    /**
+     * @return mixed
+     */
     public function submit(Request $request)
     {
         $action = app(ChangePasswordAction::class);
         $data = $request->validate($action::rules());
 
-        $action($data);
+        try {
+            $action($data);
+        } catch (PasswordConfirmationException $exception) {
+            return Guardian::redirectToPasswordConfirmation($exception, PasswordPolicyPlugin::get()->getChangePasswordUrl());
+        }
 
         return $this->respond(
-            app(PasswordPolicyPlugin::get()->getPasswordChangeFeature()->getResponse()),
+            PasswordPolicyPlugin::get()->getChangePasswordFeature()->makeResponse(),
             $request,
         );
     }

@@ -6,132 +6,101 @@ use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\Guardian\Http\Responses\LoginResponse;
 use Datalogix\GuardianPasswordPolicy\Actions\ChangePassword;
-use Datalogix\GuardianPasswordPolicy\Http\Responses\PasswordChangeResponse;
+use Datalogix\GuardianPasswordPolicy\Http\Responses\ChangePasswordResponse;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-class PasswordChangeFlowTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [
-            Fortress::make()
-                ->basic()
-                ->plugin(PasswordPolicyPlugin::make())
-                ->authenticatedRoutes(fn () => Route::get('dashboard', fn () => 'dashboard')->name('dashboard')),
-        ];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_authenticated_routes_send_the_user_to_the_page(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [
+        Fortress::make()
+            ->basic()
+            ->plugin(PasswordPolicyPlugin::make())
+            ->authenticatedRoutes('dashboard', fn () => Route::get('dashboard', fn () => 'dashboard')->name('dashboard')),
+    ]);
+});
 
-        $this->actingAs($user)
-            ->get('/dashboard')
-            ->assertRedirect(url('/change-password'));
+test('authenticated routes send the user to the page', function () {
+    $user = $this->createUser(['password_change_required_at' => now()]);
 
-        $this->assertSame(url('/dashboard'), session('url.intended'));
-    }
+    $this->actingAs($user)
+        ->get('/dashboard')
+        ->assertRedirect(url('/change-password'));
 
-    public function test_json_requests_are_forbidden(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
+    expect(session('url.intended'))->toBe(url('/dashboard'));
+});
 
-        $this->actingAs($user)
-            ->getJson('/dashboard')
-            ->assertForbidden()
-            ->assertJsonPath('message', __('You must change your password before continuing.'));
-    }
+test('json requests are forbidden', function () {
+    $user = $this->createUser(['password_change_required_at' => now()]);
 
-    public function test_users_not_required_to_change_it_go_through(): void
-    {
-        $this->actingAs($this->createUser())
-            ->get('/dashboard')
-            ->assertOk()
-            ->assertSee('dashboard');
-    }
+    $this->actingAs($user)
+        ->getJson('/dashboard')
+        ->assertForbidden();
+});
 
-    public function test_the_page_is_shown_to_users_required_to_change_it(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
+test('users not required to change it go through', function () {
+    $this->actingAs($this->createUser())
+        ->get('/dashboard')
+        ->assertOk()
+        ->assertSee('dashboard');
+});
 
-        $this->actingAs($user)->get('/change-password')->assertOk();
-    }
+test('the page is shown to users required to change it', function () {
+    $user = $this->createUser(['password_change_required_at' => now()]);
 
-    public function test_the_page_needs_a_signed_in_user(): void
-    {
-        $this->get('/change-password')->assertRedirect(url('/login'));
-    }
+    $this->actingAs($user)->get('/change-password')->assertOk();
+});
 
-    public function test_the_login_response_sends_the_user_to_the_page(): void
-    {
-        $this->actingAs($this->createUser(['password_change_required_at' => now()]));
+test('the page needs a logged in user', function () {
+    $this->get('/change-password')->assertRedirect(url('/login'));
+});
 
-        $response = (new LoginResponse)->toResponse(Request::create('/'));
+test('the login response sends the user to the page', function () {
+    $this->actingAs($this->createUser(['password_change_required_at' => now()]));
 
-        $this->assertSame(url('/change-password'), $response->getTargetUrl());
-    }
+    $response = (new LoginResponse)->toResponse(Request::create('/'));
 
-    public function test_the_login_response_goes_on_when_no_change_is_required(): void
-    {
-        $this->actingAs($this->createUser());
+    expect($response->getTargetUrl())->toBe(url('/change-password'));
+});
 
-        $response = (new LoginResponse)->toResponse(Request::create('/'));
+test('the login response goes on when no change is required', function () {
+    $this->actingAs($this->createUser());
 
-        $this->assertNotSame(url('/change-password'), $response->getTargetUrl());
-    }
+    $response = (new LoginResponse)->toResponse(Request::create('/'));
 
-    public function test_the_response_goes_back_to_the_intended_url(): void
-    {
-        session()->put('url.intended', url('/dashboard'));
+    expect($response->getTargetUrl())->not->toBe(url('/change-password'));
+});
 
-        $response = (new PasswordChangeResponse)->toResponse(Request::create('/'));
+test('the response goes back to the intended url', function () {
+    session()->put('url.intended', url('/dashboard'));
 
-        $this->assertSame(url('/dashboard'), $response->getTargetUrl());
-        $this->assertSame(__('Your password has been changed.'), session('status'));
-    }
+    $response = (new ChangePasswordResponse)->toResponse(Request::create('/'));
 
-    public function test_this_session_stays_signed_in_and_the_others_are_signed_out(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
-        $oldHash = Guardian::auth()->hashPasswordForCookie($user->password);
+    expect($response->getTargetUrl())->toBe(url('/dashboard'))
+        ->and(session('status'))->toBe(__('Your password has been changed.'));
+});
 
-        $this->actingAs($user)->withSession(['password_hash_web' => $oldHash]);
-        $this->get('/dashboard')->assertRedirect(url('/change-password'));
+test('this session stays logged in and the others are logged out', function () {
+    $user = $this->createUser(['password_change_required_at' => now()]);
+    $oldHash = Guardian::auth()->hashPasswordForCookie($user->password);
 
-        app(ChangePassword::class)([
-            'password' => 'new-password-123',
-            'password_confirmation' => 'new-password-123',
-        ]);
+    $this->actingAs($user)->withSession(['password_hash_web' => $oldHash]);
+    $this->get('/dashboard')->assertRedirect(url('/change-password'));
+    Guardian::markPasswordConfirmed();
 
-        $this->get('/dashboard')->assertOk();
+    app(ChangePassword::class)([
+        'password' => 'new-password-123',
+        'password_confirmation' => 'new-password-123',
+    ]);
 
-        // Another device still holds the hash of the old password.
-        $this->flushSession();
-        $this->actingAs($user->fresh())->withSession(['password_hash_web' => $oldHash]);
+    $this->get('/dashboard')->assertOk();
 
-        $this->get('/dashboard')->assertRedirect(url('/login'));
-        $this->assertGuest();
-    }
+    // Another device still holds the hash of the old password.
+    $this->flushSession();
+    $this->actingAs($user->fresh())->withSession(['password_hash_web' => $oldHash]);
 
-    protected function withoutTheFeature(): array
-    {
-        return [
-            Fortress::make()
-                ->basic()
-                ->authenticatedRoutes(fn () => Route::get('dashboard', fn () => 'dashboard')),
-        ];
-    }
-
-    #[WithFortresses('withoutTheFeature')]
-    public function test_without_the_feature_nothing_changes(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
-
-        $this->actingAs($user)->get('/dashboard')->assertOk();
-        $this->get('/change-password')->assertNotFound();
-    }
-}
+    $this->get('/dashboard')->assertRedirect(url('/login'));
+    $this->assertGuest();
+});

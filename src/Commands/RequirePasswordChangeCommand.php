@@ -7,6 +7,7 @@ use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -16,7 +17,12 @@ class RequirePasswordChangeCommand extends Command
 {
     use FindsUsers;
 
-    protected $description = 'Make users choose a new password the next time they sign in';
+    protected $description = 'Make users choose a new password the next time they log in';
+
+    /**
+     * The users logged out everywhere by --logout, marked or already marked.
+     */
+    protected int $loggedOut = 0;
 
     protected $signature = 'guardian:require-password-change
         {users?* : The identifiers of the users (e-mail, username...), or their keys with --id}
@@ -24,7 +30,7 @@ class RequirePasswordChangeCommand extends Command
         {--id : Find the users by their key instead of their identifier}
         {--all : Mark every user of the fortress}
         {--clear : Remove the requirement instead}
-        {--sign-out : Also sign them out everywhere, told in a single security alert}
+        {--logout : Also log them out everywhere, told in a single security alert}
         {--force : Skip the confirmation asked for --all}';
 
     public function handle(): int
@@ -32,16 +38,16 @@ class RequirePasswordChangeCommand extends Command
         $fortress = Guardian::getFortress($this->option('fortress'));
         $users = (array) $this->argument('users');
 
-        if (! $fortress->hasPlugin(PasswordPolicyPlugin::class) || ! PasswordPolicyPlugin::for($fortress)->usesPasswordChangeColumn()) {
+        if (! PasswordPolicyPlugin::tryFor($fortress)?->usesPasswordChangeColumn()) {
             $this->error("The [{$fortress->getId()}] fortress does not store the password change on a column: enable `->plugin(PasswordPolicyPlugin::make())` and keep `column: true`.");
 
             return static::FAILURE;
         }
 
-        $model = $fortress->authModelClass();
+        $model = $fortress->getUserModelClass();
 
-        if ($this->option('clear') && $this->option('sign-out')) {
-            $this->error('Pass either --clear or --sign-out, not both.');
+        if ($this->option('clear') && $this->option('logout')) {
+            $this->error('Pass either --clear or --logout, not both.');
 
             return static::FAILURE;
         }
@@ -69,6 +75,9 @@ class RequirePasswordChangeCommand extends Command
             : $this->markUsers($fortress, $users);
     }
 
+    /**
+     * @param  Builder<Model&Authenticatable>  $query
+     */
     protected function markAll(Fortress $fortress, Builder $query): int
     {
         $count = 0;
@@ -85,9 +94,16 @@ class RequirePasswordChangeCommand extends Command
         return static::SUCCESS;
     }
 
+    /**
+     * @param  array<int, string>  $values
+     */
     protected function markUsers(Fortress $fortress, array $values): int
     {
-        [$users, $missing] = $this->findUsers($fortress, $values);
+        [$found, $missing] = $this->findUsers($fortress, $values);
+        // It finds those the fortress keeps out too: with a model shared by fortresses, the users of another are theirs to mark.
+        [$users, $others] = $found->partition(fn (Model $user): bool => $fortress->canAccess($user));
+        $column = $this->option('id') ? null : $fortress->getIdentifierType()->value;
+        $missing = [...$missing, ...$others->map(fn (Model $user): string => (string) ($column ? $user->getAttribute($column) : $user->getKey()))];
         $count = 0;
 
         foreach ($users as $user) {
@@ -96,11 +112,15 @@ class RequirePasswordChangeCommand extends Command
 
         $this->report($count);
 
-        return $this->warnMissing($missing);
+        $this->warnMissing($missing);
+
+        return $missing === [] ? static::SUCCESS : static::FAILURE;
     }
 
     /**
      * Whether the user changed: one already marked keeps the date it was marked on.
+     *
+     * @param  Model&Authenticatable  $user
      */
     protected function mark(Fortress $fortress, Model $user): bool
     {
@@ -108,8 +128,9 @@ class RequirePasswordChangeCommand extends Command
         $clear = (bool) $this->option('clear');
         $required = $plugin->passwordChangeColumnRequiresIt($user);
 
-        if ($this->option('sign-out')) {
-            $plugin->signOutEverywhere($user, requirePasswordChange: ! $required);
+        if ($this->option('logout')) {
+            $plugin->logoutEverywhere($user, requirePasswordChange: ! $required);
+            $this->loggedOut++;
 
             return ! $required;
         }
@@ -129,8 +150,10 @@ class RequirePasswordChangeCommand extends Command
 
     protected function report(int $count): void
     {
-        $this->info($this->option('clear')
-            ? "Removed the password change requirement from {$count} user(s)."
-            : "{$count} user(s) must now change the password.");
+        $this->info(match (true) {
+            (bool) $this->option('clear') => "Removed the password change requirement from {$count} user(s).",
+            (bool) $this->option('logout') => "Logged out {$this->loggedOut} user(s) everywhere and marked {$count} to change the password (those already marked keep their date).",
+            default => "{$count} user(s) must now change the password.",
+        });
     }
 }

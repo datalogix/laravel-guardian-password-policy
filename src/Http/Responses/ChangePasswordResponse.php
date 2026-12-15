@@ -2,15 +2,15 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Http\Responses;
 
-use Datalogix\Guardian\Response\Notifier;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
+use Datalogix\Guardian\Support\Status;
 use Illuminate\Contracts\Support\Responsable;
 
-class PasswordChangeResponse implements Responsable
+class ChangePasswordResponse implements Responsable
 {
     public function toResponse($request)
     {
-        Notifier::notify('Your password has been changed.', 'success');
+        Status::flash('Your password has been changed.', 'success');
 
         return Redirector::redirectIntended();
     }

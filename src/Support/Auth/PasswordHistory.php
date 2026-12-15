@@ -2,49 +2,27 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Support\Auth;
 
-use Datalogix\Guardian\Exceptions\UnsupportedAuthGuardException;
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\ForgetsUsers;
+use Datalogix\Guardian\Support\Database\HasTable;
+use Datalogix\Guardian\Support\Database\UserAttributes;
 use Datalogix\GuardianPasswordPolicy\Exceptions\PasswordChangeConfigurationException;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
-use Datalogix\GuardianPluginKit\Support\Concerns\ForgetsUsers;
-use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Schema;
 
 /**
- * The hashes of the previous passwords of each user, shared by every fortress that signs it in.
+ * The hashes of the previous passwords of each user, shared by every fortress that logs it in.
  */
 class PasswordHistory
 {
-    use ForgetsUsers;
-
-    protected bool $available = false;
+    use ForgetsUsers, HasTable;
 
     public function table(): string
     {
-        return config('guardian-password-policy.table') ?? 'password_histories';
-    }
-
-    public function connectionName(): ?string
-    {
-        return config('guardian.database_connection');
-    }
-
-    protected function query(): Builder
-    {
-        return DB::connection($this->connectionName())->table($this->table());
-    }
-
-    /**
-     * Remembered once found, for the request: a missing table is looked for again, as a migration may create it.
-     */
-    public function isAvailable(): bool
-    {
-        return $this->available = $this->available || Schema::connection($this->connectionName())->hasTable($this->table());
+        return config('guardian-password-policy.tables.password_histories') ?? 'guardian_password_histories';
     }
 
     public function count(Model $user): int
@@ -77,6 +55,22 @@ class PasswordHistory
     }
 
     /**
+     * The hash a user had before a password saved without the plugin's hook, kept for the fortresses of the
+     * model with a history. Without the table it keeps nothing: refusing a previous password is what fails.
+     */
+    public function recordPrevious(Model $user): void
+    {
+        $previous = $user->getRawOriginal(UserAttributes::passwordColumn($user));
+        $limit = $this->largestLimit($user);
+
+        if (blank($previous) || $limit === 0 || ! $this->isAvailable()) {
+            return;
+        }
+
+        $this->record($user, $previous, $limit);
+    }
+
+    /**
      * The rows are shared: a fortress keeping fewer must not trim those another one still checks.
      */
     protected function largestLimit(Model $user): int
@@ -84,13 +78,7 @@ class PasswordHistory
         $limits = [0];
 
         foreach (Guardian::getFortresses() as $fortress) {
-            try {
-                $sharesTheModel = $user instanceof Authenticatable && is_a($user, $fortress->authModelClass()) && $fortress->canAccess($user);
-            } catch (UnsupportedAuthGuardException) {
-                $sharesTheModel = false;
-            }
-
-            if ($sharesTheModel && $fortress->hasPlugin(PasswordPolicyPlugin::class) && ($limit = PasswordPolicyPlugin::for($fortress)->getPasswordHistoryLimit()) !== false) {
+            if ($fortress->hasUser($user) && ($limit = PasswordPolicyPlugin::tryFor($fortress)?->getPasswordHistoryLimit() ?? false) !== false) {
                 $limits[] = $limit;
             }
         }
@@ -115,6 +103,9 @@ class PasswordHistory
             ->limit($limit);
     }
 
+    /**
+     * @return array{authenticatable_type: string, authenticatable_id: string}
+     */
     protected function userAttributes(Model $user): array
     {
         return [

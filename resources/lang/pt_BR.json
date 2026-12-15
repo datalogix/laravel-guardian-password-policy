@@ -5,15 +5,16 @@
     "Change password": "Alterar senha",
     "Change your password": "Altere sua senha",
     "You need to choose a new password before continuing.": "Você precisa escolher uma nova senha antes de continuar.",
-    "You must change your password before continuing.": "Você precisa alterar sua senha antes de continuar.",
     "Your password has been changed.": "Sua senha foi alterada.",
     "Your password does not need to be changed.": "Sua senha não precisa ser alterada.",
     "The new password must be different from the current one.": "A nova senha deve ser diferente da atual.",
     "You used this password recently. Choose another one.": "Você usou esta senha recentemente. Escolha outra.",
     "A new password is required for your account": "Uma nova senha é exigida para a sua conta",
-    "You will choose a new password the next time you sign in.": "Você escolherá uma nova senha na próxima vez que entrar.",
+    "You will choose a new password the next time you log in.": "Você escolherá uma nova senha na próxima vez que entrar.",
     "A new password was required: the password appeared in a data breach": "Uma nova senha foi exigida: a senha apareceu em um vazamento de dados",
     "Your password appeared in a data breach of another website, so others may know it.": "Sua senha apareceu em um vazamento de dados de outro site, então outras pessoas podem conhecê-la.",
     "The given :attribute has appeared in a data leak. Please choose a different :attribute.": "O campo :attribute informado apareceu em um vazamento de dados. Escolha um :attribute diferente.",
-    "Your password appeared in a data breach of another website. Choose a new one to continue.": "Sua senha apareceu em um vazamento de dados de outro site. Escolha uma nova para continuar."
+    "Your password appeared in a data breach of another website. Choose a new one to continue.": "Sua senha apareceu em um vazamento de dados de outro site. Escolha uma nova para continuar.",
+    "Your password expired. Choose a new one to continue.": "Sua senha expirou. Escolha uma nova para continuar.",
+    "Please confirm your password before changing it.": "Confirme sua senha antes de alterá-la."
 }

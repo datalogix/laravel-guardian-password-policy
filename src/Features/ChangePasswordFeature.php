@@ -3,15 +3,10 @@
 namespace Datalogix\GuardianPasswordPolicy\Features;
 
 use Datalogix\Guardian\Features\Feature;
-use Datalogix\GuardianPasswordPolicy\Http\Responses\PasswordChangeResponse;
+use Datalogix\GuardianPasswordPolicy\Http\Responses\ChangePasswordResponse;
 
-class PasswordChangeFeature extends Feature
+class ChangePasswordFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('change-password');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'change-password';
@@ -24,7 +19,7 @@ class PasswordChangeFeature extends Feature
 
     protected function defaultResponse(): string
     {
-        return PasswordChangeResponse::class;
+        return ChangePasswordResponse::class;
     }
 
     protected function defaultMaxAttempts(): int|false
@@ -32,13 +27,13 @@ class PasswordChangeFeature extends Feature
         return 5;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'change-password';
     }
 
     public function registerRoutes(): void
     {
-        $this->registerPageRoute($this->getRouteSlug(), $this->fortress->getAuthMiddleware());
+        $this->registerPageRoute($this->getRouteSlug(), $this->fortress->getAuthenticatedMiddleware());
     }
 }

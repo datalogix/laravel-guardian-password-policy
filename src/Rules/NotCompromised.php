@@ -7,7 +7,7 @@ use Datalogix\GuardianPasswordPolicy\Support\Auth\CompromisedPasswords;
 use Illuminate\Contracts\Validation\ValidationRule;
 
 /**
- * Like Laravel's `uncompromised()`, but waiting 5 seconds at most for Have I Been Pwned, as signing in does.
+ * Like Laravel's `uncompromised()`, but waiting 5 seconds at most for Have I Been Pwned, as logging in does.
  */
 class NotCompromised implements ValidationRule
 {

@@ -2,30 +2,26 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Tests\Feature\Auth;
 
+use Datalogix\Guardian\Events\CollectingUserData;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Datalogix\GuardianPasswordPolicy\Support\Auth\PasswordHistory;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Events\CollectingUserData;
 use Illuminate\Support\Facades\Hash;
 
-class DataExportTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_it_counts_the_previous_passwords_without_their_hashes(): void
-    {
-        $user = $this->createUser();
-        app(PasswordHistory::class)->record($user, $old = Hash::make('old-password'), 3);
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))]);
+});
 
-        event($collecting = new CollectingUserData(Guardian::getCurrentOrDefaultFortress(), $user));
-        $data = $collecting->sections;
+it('counts the previous passwords without their hashes', function () {
+    $user = $this->createUser();
+    app(PasswordHistory::class)->record($user, $old = Hash::make('old-password'), 3);
 
-        $this->assertSame(1, $data['previous_passwords']);
-        $this->assertStringNotContainsString($old, json_encode($data));
-    }
-}
+    event($collecting = new CollectingUserData(Guardian::getCurrentOrDefaultFortress(), $user));
+    $data = $collecting->sections()['password-policy'];
+
+    expect($data['previous_passwords'])->toBe(1)
+        ->and(json_encode($data))->not->toContain($old);
+});

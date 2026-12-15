@@ -4,27 +4,18 @@ namespace Datalogix\GuardianPasswordPolicy\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
 
-class GuardianServiceProviderMigrationsDisabledTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
+defineEnvironment(function ($app) {
+    $app['config']->set('guardian.migrations', false);
 
-        $app['config']->set('guardian.migrations', false);
-    }
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))]);
+});
 
-    public function test_the_migrations_are_not_loaded_when_disabled(): void
-    {
-        $paths = implode('|', $this->app->make('migrator')->paths());
+test('the migrations are not loaded when disabled', function () {
+    $paths = implode('|', $this->loadedMigrations());
 
-        $this->assertStringNotContainsString('add_password_change_column_to_users_table', $paths);
-        $this->assertStringNotContainsString('create_password_histories_table', $paths);
-    }
-}
+    expect($paths)->not->toContain('add_password_change_column_to_users_table')
+        ->and($paths)->not->toContain('create_password_histories_table');
+});

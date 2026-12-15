@@ -5,35 +5,35 @@ namespace Datalogix\GuardianPasswordPolicy\Tests\Feature\Support;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
-use Datalogix\GuardianPasswordPolicy\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
-/**
- * A password a plugin saves for a reason of its own, like accepting an invitation: the user chooses their first one.
- */
-class PasswordSavedForAnotherReasonTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_choosing_the_first_password_clears_the_required_change(): void
-    {
-        $user = $this->createUser(['password_change_required_at' => now()]);
+// A password a plugin saves for a reason of its own, like accepting an invitation: the user chooses their first one.
 
-        $attributes = Guardian::getCurrentOrDefaultFortress()->savingPasswordFor($user, 'chosen-password-123', 'invitation');
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(PasswordPolicyPlugin::make(history: 3))]);
+});
 
-        $this->assertSame(['password_change_required_at' => null], $attributes);
-    }
+test('choosing the first password clears the required change', function () {
+    $user = $this->createUser(['password_change_required_at' => now()]);
 
-    public function test_the_history_neither_refuses_nor_keeps_the_password_it_replaces(): void
-    {
-        $user = $this->createUser(['password' => Hash::make('the-same-password-123')]);
+    $attributes = Guardian::getCurrentOrDefaultFortress()->collectSavingPasswordAttributes($user, 'chosen-password-123', 'invitation');
 
-        Guardian::getCurrentOrDefaultFortress()->savingPasswordFor($user, 'the-same-password-123', 'invitation');
+    expect($attributes)->toBe(['password_change_required_at' => null]);
+});
 
-        $this->assertSame(0, DB::table('password_histories')->count());
-    }
-}
+test('the history neither refuses nor keeps the password it replaces', function () {
+    $user = $this->createUser(['password' => Hash::make('the-same-password-123')]);
+
+    Guardian::getCurrentOrDefaultFortress()->collectSavingPasswordAttributes($user, 'the-same-password-123', 'invitation');
+    $user->forceFill(['password' => Hash::make('the-same-password-123')])->save();
+
+    expect(DB::table('guardian_password_histories')->count())->toBe(0);
+
+    // Only for that save: the next change keeps the password it replaces.
+    $user->forceFill(['password' => Hash::make('another-password-123')])->save();
+
+    expect(DB::table('guardian_password_histories')->count())->toBe(1);
+});
