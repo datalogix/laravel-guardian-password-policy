@@ -14,6 +14,7 @@
     "A new password was required: the password appeared in a data breach": "Uma nova senha foi exigida: a senha apareceu em um vazamento de dados",
     "Your password appeared in a data breach of another website, so others may know it.": "Sua senha apareceu em um vazamento de dados de outro site, então outras pessoas podem conhecê-la.",
     "The given :attribute has appeared in a data leak. Please choose a different :attribute.": "O campo :attribute informado apareceu em um vazamento de dados. Escolha um :attribute diferente.",
+    "The :attribute could not be checked against data leaks. Please try again later.": "Não foi possível verificar se o campo :attribute apareceu em vazamentos de dados. Tente novamente mais tarde.",
     "Your password appeared in a data breach of another website. Choose a new one to continue.": "Sua senha apareceu em um vazamento de dados de outro site. Escolha uma nova para continuar.",
     "Your password expired. Choose a new one to continue.": "Sua senha expirou. Escolha uma nova para continuar.",
     "Please confirm your password before changing it.": "Confirme sua senha antes de alterá-la."

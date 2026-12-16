@@ -2,15 +2,19 @@
 
 namespace Datalogix\GuardianPasswordPolicy\Tests\Feature\Auth;
 
+use Datalogix\Guardian\Actions\Login;
 use Datalogix\Guardian\Actions\ResetPassword;
+use Datalogix\Guardian\Events\AccountEventRecorded;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianPasswordPolicy\Actions\ChangePassword;
+use Datalogix\GuardianPasswordPolicy\Enums\PasswordPolicyAccountEvent;
 use Datalogix\GuardianPasswordPolicy\PasswordPolicyPlugin;
 use Datalogix\GuardianPasswordPolicy\Tests\Concerns\LogsInWithAnExpiredPassword;
 use Datalogix\GuardianPasswordPolicy\Tests\Concerns\MigratesPasswordChangedAt;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
@@ -48,6 +52,33 @@ test('logging in with an expired password requires a new one', function () {
 
     expect(PasswordPolicyPlugin::get()->requiresPasswordChange($user))->toBeTrue();
     $this->get('/dashboard')->assertRedirect(url('/change-password'));
+});
+
+test('the login that found it expired keeps it in the column, without an account event', function () {
+    Event::fake([AccountEventRecorded::class]);
+    $user = $this->createExpiredUser();
+
+    $this->loginWithTheCurrentPassword();
+
+    expect($user->fresh()->password_change_required_at)->not->toBeNull();
+    Event::assertNotDispatched(AccountEventRecorded::class, fn (AccountEventRecorded $event) => $event->type === PasswordPolicyAccountEvent::PasswordChangeRequired);
+});
+
+test('a browser remembered comes back to the page in a new session', function () {
+    $user = $this->createExpiredUser();
+    app(Login::class)(['identifier' => 'jane@example.com', 'password' => 'current-password'], remember: true);
+    $user = $user->fresh();
+    $recaller = Guardian::auth()->getRecallerName();
+
+    // A new session, without the flag of the login: only the "remember me" cookie logs it back in.
+    session()->flush();
+    $this->app['auth']->forgetGuards();
+
+    $this->withCookie($recaller, $user->getAuthIdentifier().'|'.$user->getRememberToken().'|'.$user->getAuthPassword())
+        ->get('/dashboard')
+        ->assertRedirect(url('/change-password'));
+
+    expect(Guardian::auth()->viaRemember())->toBeTrue();
 });
 
 test('a login without the password does not require it', function () {

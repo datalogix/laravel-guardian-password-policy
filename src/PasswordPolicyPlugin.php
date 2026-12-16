@@ -31,7 +31,9 @@ use Illuminate\Support\Facades\Session;
  * to the page until the password is changed. `column: false` relies on `requireWhen` alone. `history`
  * refuses that many previous passwords. `requireWhenCompromised` requires it on logging in with a password
  * found in data breaches (Have I Been Pwned, which only gets the start of its hash): it needs the column.
- * `passwordExpireDays` requires it on logging in with a password that many days old.
+ * `compromisedFailClosed` refuses a new password that could not be checked; on logging in it is still taken
+ * as safe. `passwordExpireDays` requires it on logging in with a password that many days old, kept in the
+ * column.
  */
 class PasswordPolicyPlugin extends AbstractPlugin
 {
@@ -42,6 +44,8 @@ class PasswordPolicyPlugin extends AbstractPlugin
     protected int|false $passwordChangeHistory = false;
 
     protected bool $passwordChangeWhenCompromised = false;
+
+    protected bool $compromisedCheckFailsClosed = false;
 
     protected int|false $passwordExpiresAfterDays = false;
 
@@ -75,7 +79,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
                 fn (): ?string => $this->getChangePasswordUrl(),
                 before: 'email-verification',
             )
-            ->newPasswordRules('password-policy', fn (): array => $this->shouldRequireChangeWhenCompromised() ? [new NotCompromised] : [])
+            ->newPasswordRules('password-policy', fn (): array => $this->shouldRequireChangeWhenCompromised() ? [new NotCompromised($this->compromisedCheckFailsClosed)] : [])
             ->savingPassword('password-policy', fn (Model $user, string $password, string $reason): ?array => $this->checkHistory($user, $password, $reason)) // @phpstan-ignore argument.type (the users of a fortress are authenticatable)
             ->passwordVerified('password-policy', fn (Model $user, string $password) => $this->checkOnLogin($user, $password)) // @phpstan-ignore argument.type (the users of a fortress are authenticatable)
             ->migration($migrations.'2026_01_01_000900_add_password_change_column_to_users_table.php', fn (): bool => $this->usesPasswordChangeColumn())
@@ -118,6 +122,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
         ?bool $column = null,
         int|false|null $history = null,
         ?bool $requireWhenCompromised = null,
+        ?bool $compromisedFailClosed = null,
         int|false|null $passwordExpireDays = null,
     ): static {
         $this->configureFeature(
@@ -135,6 +140,7 @@ class PasswordPolicyPlugin extends AbstractPlugin
         $this->passwordChangeRequirementPolicy = $requireWhen ?? $this->passwordChangeRequirementPolicy;
         $this->passwordChangeUsesColumn = $column ?? $this->passwordChangeUsesColumn;
         $this->passwordChangeWhenCompromised = $requireWhenCompromised ?? $this->passwordChangeWhenCompromised;
+        $this->compromisedCheckFailsClosed = $compromisedFailClosed ?? $this->compromisedCheckFailsClosed;
 
         if ($history !== null) {
             $this->passwordChangeHistory = $history !== false && $history > 0 ? $history : false;
@@ -232,7 +238,8 @@ class PasswordPolicyPlugin extends AbstractPlugin
 
     /**
      * Only on logging in with the password: a user who logs in another way, like with a provider, may never
-     * have known the one made up for the account.
+     * have known the one made up for the account. Kept in the column, when there is one: a browser remembered
+     * by "remember me" comes back in a new session, without this one's flag.
      *
      * @param  Model&Authenticatable  $user
      */
@@ -245,6 +252,13 @@ class PasswordPolicyPlugin extends AbstractPlugin
         }
 
         Session::put($this->sessionKey('expired'), $user->getAuthIdentifier());
+
+        $column = $this->getPasswordChangeColumn();
+
+        // Without an account event: an expired password records none.
+        if ($column !== null && ! $this->passwordChangeColumnRequiresIt($user)) {
+            $this->fillPasswordChangeColumn($user, $column);
+        }
 
         if ($this->getPasswordChangeReason($user) === null) {
             $this->rememberPasswordChangeReason('expired', $user);
@@ -342,11 +356,16 @@ class PasswordPolicyPlugin extends AbstractPlugin
         $column = $this->getPasswordChangeColumn()
             ?? throw PasswordChangeConfigurationException::columnDisabled($this->fortress->getId());
 
-        $user->forceFill([$column => $this->passwordChangeColumnIsBoolean($user, $column) ? true : now()])->save();
+        $this->fillPasswordChangeColumn($user, $column);
 
         $details = array_filter(['reason' => $reason]);
 
         $this->fortress->recordAccountEvent($user, PasswordPolicyAccountEvent::PasswordChangeRequired, $details, notifyUser: $alert);
+    }
+
+    protected function fillPasswordChangeColumn(Model $user, string $column): void
+    {
+        $user->forceFill([$column => $this->passwordChangeColumnIsBoolean($user, $column) ? true : now()])->save();
     }
 
     /**
