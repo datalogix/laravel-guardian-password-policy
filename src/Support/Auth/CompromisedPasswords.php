@@ -48,16 +48,11 @@ class CompromisedPasswords
         return false;
     }
 
-    public function appearsInBreaches(string $password): bool
-    {
-        return $this->lookup($password) === true;
-    }
-
     /**
-     * Null when Have I Been Pwned could not be asked. Laravel's own verifier takes that as safe, and waits up
+     * Whether the password appears in data breaches, or null when Have I Been Pwned could not be asked. Laravel's own verifier takes that as safe, and waits up
      * to 30 seconds for an answer: too long to log in. One bound by the application is asked instead.
      */
-    protected function lookup(string $password): ?bool
+    public function lookup(string $password): ?bool
     {
         $verifier = app(UncompromisedVerifier::class);
 

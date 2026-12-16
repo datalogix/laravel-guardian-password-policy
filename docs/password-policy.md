@@ -79,6 +79,7 @@ PasswordPolicyPlugin::make(passwordExpireDays: 90)
 ```
 
 - It is checked only on logging in with the password. Users logging in another way, like with a provider, are never asked.
+- Once a login finds it expired, the change is kept in the column, without an account event: a browser remembered with "remember me" that comes back in a new session is sent to the page too, like any other login of the user until the password changes. With `column: false`, only the session of that login is.
 - The age counts from `password_changed_at`, filled on saving a user model with a new password, by your own code too. The users already there get the time of the migration.
 - Writes that skip the model, like a bulk insert, don't fill it. A user without it counts from `created_at`.
 - An expired password records no account event.
@@ -91,11 +92,12 @@ PasswordPolicyPlugin::make(requireWhenCompromised: true)
 
 - Logging in with a password found in [Have I Been Pwned](https://haveibeenpwned.com/Passwords) requires a new one. The service only gets the first 5 characters of its SHA-1 hash.
 - A new password found there is refused: on registering in a fortress with the option, and on changing or resetting it in any fortress of a user who can access one with the option.
-- When the service fails, the password is accepted, and checked again on the next login. One found safe isn't checked again for 30 days.
+- When the service fails or takes too long, the password is accepted, and checked again on the next login. One found safe isn't checked again for 30 days.
+- `compromisedFailClosed: true` refuses instead a new password that couldn't be checked, telling the user to try again later. Logging in still takes it as safe: the password typed was right, and refusing it would lock every user out while the service is down.
 - Have I Been Pwned is given 5 seconds at most. To ask another service, bind your own `Illuminate\Contracts\Validation\UncompromisedVerifier`: it takes its own time.
 - It needs the column: it can't be used with `column: false`.
 
-The `Datalogix\GuardianPasswordPolicy\Rules\NotCompromised` rule checks the passwords of your own forms the same way, and accepts the password when the service fails.
+The `Datalogix\GuardianPasswordPolicy\Rules\NotCompromised` rule checks the passwords of your own forms the same way, and accepts the password when the service fails: `new NotCompromised(failClosed: true)` refuses it.
 
 ## Password history
 
@@ -116,6 +118,7 @@ The `Datalogix\GuardianPasswordPolicy\Rules\NotCompromised` rule checks the pass
 | `column`                 | `true`  | Keeps the required changes in a column of the users table                                                                                                                    |
 | `history`                | `false` | How many previous passwords are refused ([password history](#password-history))                                                                                              |
 | `requireWhenCompromised` | `false` | Requires a change of a password found in data breaches, and refuses a new one ([breached passwords](#breached-passwords))                                                    |
+| `compromisedFailClosed`  | `false` | Refuses a new password when the breached password check can't be done ([breached passwords](#breached-passwords))                                                            |
 | `passwordExpireDays`     | `false` | Days a password lasts ([expiring passwords](#expiring-passwords))                                                                                                            |
 
 ## Pages

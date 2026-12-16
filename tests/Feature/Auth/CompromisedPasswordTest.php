@@ -178,3 +178,10 @@ test('have i been pwned out of reach is safe and reported', function () {
     expect(app(CompromisedPasswords::class)->isCompromised($this->createUser(), 'password123'))->toBeFalse()
         ->and($reported)->toBe(['Have I Been Pwned is out of reach.']);
 });
+
+test('a new password that could not be checked is accepted by default', function () {
+    $this->app->forgetInstance(UncompromisedVerifier::class);
+    Http::fake(['*' => Http::response('', 500)]);
+
+    expect(Validator::make(['password' => 'A-new-safe-password-1', 'password_confirmation' => 'A-new-safe-password-1'], ChangePassword::rules())->passes())->toBeTrue();
+});
